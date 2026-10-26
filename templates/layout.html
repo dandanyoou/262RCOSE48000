@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>{{ venue.name }} — {{ layout.name }}</h2>
+<p class="muted">{{ venue.width }}m × {{ venue.height }}m · 부스 {{ booths|length }}개</p>
+
+<div class="card">
+  <h3>부스 목록</h3>
+  <table>
+    <tr><th>이름</th><th>위치</th><th>크기</th><th>체류 유형</th></tr>
+    {% for b in booths %}
+    <tr><td>{{ b.name }}</td><td>({{ b.x }}, {{ b.y }})</td><td>{{ b.w }}×{{ b.h }}</td><td>{{ b.stay_type }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+<form class="card" method="post" action="{{ url_for('create_simrun', layout_id=layout.id) }}">
+  <h3>시뮬레이션 실행</h3>
+  <label>방문자 수 (총, FR-10)</label>
+  <input type="number" name="visitor_count" value="500" min="10" max="5000">
+  <button type="submit">시뮬레이션 시작</button>
+  <p class="muted">백그라운드에서 실행되고 완료되면 상태 페이지가 자동으로 갱신됩니다 (D3).</p>
+</form>
+
+<div class="card">
+  <h3>실행 기록</h3>
+  {% if not simruns %}<p class="muted">아직 실행한 시뮬레이션이 없습니다.</p>{% endif %}
+  <table>
+    <tr><th>ID</th><th>방문자 수</th><th>상태</th><th>생성일</th><th></th></tr>
+    {% for s in simruns %}
+    <tr>
+      <td>#{{ s.id }}</td>
+      <td>{{ s.visitor_count }}</td>
+      <td><span class="badge badge-{{ s.status }}">{{ s.status }}</span></td>
+      <td>{{ s.created_at.strftime('%H:%M:%S') }}</td>
+      <td><a href="{{ url_for('view_simrun', simrun_id=s.id) }}">보기</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

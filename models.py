@@ -1,0 +1,99 @@
+from datetime import datetime, timezone
+
+from flask_sqlalchemy import SQLAlchemy
+
+db = SQLAlchemy()
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+class Venue(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False)
+    width = db.Column(db.Float, nullable=False)
+    height = db.Column(db.Float, nullable=False)
+    created_at = db.Column(db.DateTime, default=now)
+
+    layouts = db.relationship("Layout", backref="venue", lazy=True)
+
+
+class Layout(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    venue_id = db.Column(db.Integer, db.ForeignKey("venue.id"), nullable=False)
+    name = db.Column(db.String(200), nullable=False)
+    version = db.Column(db.Integer, default=1)
+    entrance_x = db.Column(db.Float, nullable=False)
+    entrance_y = db.Column(db.Float, nullable=False)
+    exit_x = db.Column(db.Float, nullable=False)
+    exit_y = db.Column(db.Float, nullable=False)
+    created_at = db.Column(db.DateTime, default=now)
+
+    booths = db.relationship("Booth", backref="layout", lazy=True, cascade="all, delete-orphan")
+    simruns = db.relationship("SimRun", backref="layout", lazy=True, cascade="all, delete-orphan")
+
+
+class Booth(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    layout_id = db.Column(db.Integer, db.ForeignKey("layout.id"), nullable=False)
+    name = db.Column(db.String(200), nullable=False)
+    x = db.Column(db.Float, nullable=False)
+    y = db.Column(db.Float, nullable=False)
+    w = db.Column(db.Float, nullable=False)
+    h = db.Column(db.Float, nullable=False)
+    # 관람형 / 체험형 / 판매형 (dev spec FR-04)
+    stay_type = db.Column(db.String(20), default="관람형")
+
+
+class SimRun(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    layout_id = db.Column(db.Integer, db.ForeignKey("layout.id"), nullable=False)
+    visitor_count = db.Column(db.Integer, nullable=False)
+    repeats = db.Column(db.Integer, default=1)
+    status = db.Column(db.String(20), default="pending")  # pending/running/done/failed
+    error = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=now)
+    started_at = db.Column(db.DateTime, nullable=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+    result = db.relationship("SimResult", backref="simrun", uselist=False, cascade="all, delete-orphan")
+
+
+class SimResult(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    simrun_id = db.Column(db.Integer, db.ForeignKey("sim_run.id"), nullable=False)
+    # {"booth_id": {"name":..., "avg_dwell_s":..., "visit_ratio":...}}
+    booth_stats_json = db.Column(db.Text, nullable=False)
+    # [{"booth_id":..., "name":..., "congestion_score":...}] sorted desc
+    bottleneck_ranking_json = db.Column(db.Text, nullable=False)
+    overall_congestion_score = db.Column(db.Float, nullable=False)
+
+
+# FieldLog / Accuracy / SegmentWeight: schema only for PoC round 1 (D1) —
+# ingestion stays manual (spreadsheet/notebook) until a PoC round produces
+# real field data worth wiring into the app.
+class FieldLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    venue_id = db.Column(db.Integer, db.ForeignKey("venue.id"), nullable=False)
+    measured_at = db.Column(db.DateTime, nullable=False)
+    zone = db.Column(db.String(200), nullable=False)
+    headcount = db.Column(db.Integer, nullable=False)
+
+
+class Accuracy(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    simrun_id = db.Column(db.Integer, db.ForeignKey("sim_run.id"), nullable=False)
+    fieldlog_id = db.Column(db.Integer, db.ForeignKey("field_log.id"), nullable=False)
+    metric = db.Column(db.String(50), nullable=False)
+    predicted = db.Column(db.Float, nullable=False)
+    actual = db.Column(db.Float, nullable=False)
+    error_pct = db.Column(db.Float, nullable=False)
+
+
+class SegmentWeight(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    segment = db.Column(db.String(100), nullable=False)
+    booth_stay_type = db.Column(db.String(20), nullable=False)
+    stay_multiplier = db.Column(db.Float, default=1.0)
+    evidence_log_count = db.Column(db.Integer, default=0)

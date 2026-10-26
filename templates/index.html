@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>행사장 / 배치안</h2>
+{% if not venues %}
+  <p class="muted">아직 업로드된 배치도가 없습니다. <a href="{{ url_for('upload_layout') }}">배치도 업로드</a>로 시작하세요.</p>
+{% endif %}
+{% for venue in venues %}
+  <div class="card">
+    <h3>{{ venue.name }} <span class="muted">({{ venue.width }}m × {{ venue.height }}m)</span></h3>
+    <table>
+      <tr><th>배치안</th><th>부스 수</th><th>생성일</th><th></th></tr>
+      {% for layout in venue.layouts %}
+      <tr>
+        <td>{{ layout.name }}</td>
+        <td>{{ layout.booths|length }}</td>
+        <td>{{ layout.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td><a href="{{ url_for('view_layout', layout_id=layout.id) }}">보기</a></td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+{% endfor %}
+{% endblock %}

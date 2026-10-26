@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>SimRun #{{ simrun.id }}</h2>
+<p>배치안: <a href="{{ url_for('view_layout', layout_id=simrun.layout_id) }}">{{ simrun.layout.name }}</a> · 방문자 {{ simrun.visitor_count }}명</p>
+<div id="status-box" class="card">
+  <span class="badge badge-{{ simrun.status }}" id="status-badge">{{ simrun.status }}</span>
+  <div id="result-box"></div>
+</div>
+<script>
+async function poll() {
+  const res = await fetch("{{ url_for('simrun_status_json', simrun_id=simrun.id) }}");
+  const data = await res.json();
+  const badge = document.getElementById("status-badge");
+  badge.textContent = data.status;
+  badge.className = "badge badge-" + data.status;
+
+  if (data.status === "done") {
+    let html = "<h3>종합 혼잡도 점수: " + data.overall_congestion_score + "</h3>";
+    html += "<h4>혼잡 구간 상위 (bottleneck ranking)</h4><table><tr><th>구간</th><th>혼잡도</th></tr>";
+    data.bottleneck_ranking.slice(0, 5).forEach(r => {
+      html += "<tr><td>" + r.name + "</td><td>" + r.congestion_score + "</td></tr>";
+    });
+    html += "</table><h4>부스별 평균 체류시간</h4><table><tr><th>부스</th><th>평균 체류(초)</th><th>방문 비율</th></tr>";
+    Object.values(data.booth_stats).forEach(s => {
+      html += "<tr><td>" + s.name + "</td><td>" + s.avg_dwell_s + "</td><td>" + (s.visit_ratio * 100).toFixed(1) + "%</td></tr>";
+    });
+    html += "</table>";
+    document.getElementById("result-box").innerHTML = html;
+    return;
+  }
+  if (data.status === "failed") {
+    document.getElementById("result-box").innerHTML = "<p class='error'>" + data.error + "</p>";
+    return;
+  }
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+{% endblock %}

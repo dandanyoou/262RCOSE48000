@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>배치안 비교</h2>
+<div class="card">
+  <h3>{% if more_congested == '동일' %}두 배치안의 혼잡도가 동일합니다{% else %}배치안 {{ more_congested }}가 더 혼잡합니다{% endif %}</h3>
+  <table>
+    <tr><th></th><th>A — {{ a.layout.name }}</th><th>B — {{ b.layout.name }}</th></tr>
+    <tr><td>방문자 수</td><td>{{ a.visitor_count }}</td><td>{{ b.visitor_count }}</td></tr>
+    <tr><td>종합 혼잡도 점수</td><td>{{ a.result.overall_congestion_score }}</td><td>{{ b.result.overall_congestion_score }}</td></tr>
+  </table>
+</div>
+<div class="card">
+  <h3>혼잡 구간 상위 5곳</h3>
+  <table>
+    <tr><th>A — {{ a.layout.name }}</th><th>B — {{ b.layout.name }}</th></tr>
+    <tr>
+      <td>
+        <ol>{% for r in a_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol>
+      </td>
+      <td>
+        <ol>{% for r in b_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol>
+      </td>
+    </tr>
+  </table>
+</div>
+<p class="muted">PDF 내보내기는 PoC 1차에서 범위 밖입니다(D1) — 필요하면 이 화면을 인쇄/스크린샷으로 대체하세요.</p>
+{% endblock %}

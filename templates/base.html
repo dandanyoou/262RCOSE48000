@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}로도 (SpacePilot){% endblock %}</title>
+  <style>
+    body { font-family: -apple-system, system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+    header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #1a1a1a; padding-bottom: .5rem; margin-bottom: 1.5rem; }
+    header a { color: #1a1a1a; text-decoration: none; font-weight: 700; }
+    nav a { margin-left: 1rem; font-size: .9rem; color: #555; text-decoration: none; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+    th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #ddd; font-size: .95rem; }
+    .badge { display: inline-block; padding: .15rem .5rem; border-radius: .3rem; font-size: .8rem; font-weight: 600; }
+    .badge-pending, .badge-running { background: #fff3cd; color: #856404; }
+    .badge-done { background: #d4edda; color: #155724; }
+    .badge-failed { background: #f8d7da; color: #721c24; }
+    form.card, .card { border: 1px solid #ddd; border-radius: .5rem; padding: 1rem; margin: 1rem 0; }
+    label { display: block; margin: .6rem 0 .2rem; font-size: .9rem; font-weight: 600; }
+    input, select { padding: .4rem; width: 100%; box-sizing: border-box; border: 1px solid #ccc; border-radius: .3rem; }
+    button { margin-top: 1rem; padding: .5rem 1rem; background: #1a1a1a; color: white; border: none; border-radius: .3rem; cursor: pointer; }
+    .error { color: #b00020; font-size: .9rem; }
+    .muted { color: #777; font-size: .85rem; }
+    .score-bar { height: .6rem; background: #eee; border-radius: .3rem; overflow: hidden; }
+    .score-bar span { display: block; height: 100%; background: #d9534f; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="{{ url_for('index') }}">로도 (SpacePilot)</a>
+    <nav>
+      <a href="{{ url_for('upload_layout') }}">배치도 업로드</a>
+      <a href="{{ url_for('compare') }}">배치안 비교</a>
+    </nav>
+  </header>
+  {% block content %}{% endblock %}
+</body>
+</html>

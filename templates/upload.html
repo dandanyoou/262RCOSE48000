@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>배치도 업로드</h2>
+<p class="muted">Tiled 맵 에디터로 만든 맵 JSON(layers 포함), 또는 단순 스키마
+(<code>{"venue":{"name","width","height"}, "entrance":{"x","y"}, "exit":{"x","y"}, "booths":[{"name","x","y","w","h","stay_type"}]}</code>)
+를 올리세요.</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<form class="card" method="post" enctype="multipart/form-data">
+  <label>행사장 이름</label>
+  <input name="venue_name" required>
+  <label>배치안 이름</label>
+  <input name="layout_name" required placeholder="예: 배치안 A — 출입구 양쪽 분산">
+  <label>배치도 JSON 파일</label>
+  <input type="file" name="layout_file" accept="application/json" required>
+  <button type="submit">업로드</button>
+</form>
+<p class="muted">샘플 파일은 <code>sample_layouts/</code> 디렉토리에 있습니다.</p>
+{% endblock %}
