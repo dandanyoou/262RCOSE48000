@@ -28,6 +28,9 @@ class Layout(db.Model):
     entrance_y = db.Column(db.Float, nullable=False)
     exit_x = db.Column(db.Float, nullable=False)
     exit_y = db.Column(db.Float, nullable=False)
+    # 실제 평면도 이미지(선택) — 업로드하면 3D 바닥에 깔아서 "진짜 이 장소"처럼
+    # 보이게 한다. 없으면 추상적인 단색 바닥 + 히트맵만 쓴다.
+    floor_image_filename = db.Column(db.String(300), nullable=True)
     created_at = db.Column(db.DateTime, default=now)
 
     booths = db.relationship("Booth", backref="layout", lazy=True, cascade="all, delete-orphan")

@@ -13,19 +13,39 @@ function densityColor(t) {
   return [Math.round(250 + (220 - 250) * k), Math.round(204 + (38 - 204) * k), Math.round(21 + (38 - 21) * k)];
 }
 
-function buildFloorTexture(venueWidth, venueHeight, heatmap, maxDensity) {
-  const px = 4; // 1 world unit = 4 texture px
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+// bgImage가 있으면(실제 평면도 업로드) 그걸 바닥에 깔고 혼잡도는 옅게 겹친다 —
+// 실제 장소처럼 보이는 게 우선이고 혼잡도는 보조 정보가 된다. 없으면 기존처럼
+// 혼잡도 색이 바닥 전체를 채운다(추상적이지만 그래도 혼잡 구간은 바로 보임).
+function buildFloorTexture(venueWidth, venueHeight, heatmap, maxDensity, bgImage) {
+  const px = 8; // 1 world unit = 8 texture px (실사진 깔 때 더 선명하게)
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(2, Math.round(venueWidth * px));
   canvas.height = Math.max(2, Math.round(venueHeight * px));
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#f5f5f4";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (bgImage) {
+    ctx.drawImage(bgImage, 0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.fillStyle = "#f5f5f4";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
   const cellSize = heatmap.cell_size || 1;
+  const heatAlpha = bgImage ? 0.45 : 0.85;
   heatmap.cells.forEach((c) => {
     const [r, g, b] = densityColor(c.density / maxDensity);
     ctx.fillStyle = `rgb(${r},${g},${b})`;
-    ctx.globalAlpha = 0.85;
+    ctx.globalAlpha = heatAlpha;
     ctx.fillRect((c.x - cellSize / 2) * px, (c.y - cellSize / 2) * px, cellSize * px, cellSize * px);
   });
   ctx.globalAlpha = 1;
@@ -49,11 +69,20 @@ function labelSprite(text) {
   return sprite;
 }
 
-export function render3DVenue(container, geometry, heatmap, opts) {
+export async function render3DVenue(container, geometry, heatmap, opts) {
   opts = opts || {};
   const vw = geometry.venue_width, vh = geometry.venue_height;
   const width = container.clientWidth || 440;
   const height = opts.height || 360;
+
+  let bgImage = null;
+  if (geometry.floor_image_url) {
+    try {
+      bgImage = await loadImage(geometry.floor_image_url);
+    } catch (e) {
+      console.warn("평면도 이미지 로드 실패, 기본 바닥으로 대체:", e);
+    }
+  }
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color("#eef2f7");
@@ -79,7 +108,7 @@ export function render3DVenue(container, geometry, heatmap, opts) {
   scene.add(sun);
 
   const maxDensity = opts.maxDensity || Math.max(1, ...heatmap.cells.map((c) => c.density));
-  const floorTex = buildFloorTexture(vw, vh, heatmap, maxDensity);
+  const floorTex = buildFloorTexture(vw, vh, heatmap, maxDensity, bgImage);
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(vw, vh),
     new THREE.MeshStandardMaterial({ map: floorTex })
@@ -88,7 +117,11 @@ export function render3DVenue(container, geometry, heatmap, opts) {
   floor.position.set(vw / 2, 0, vh / 2);
   scene.add(floor);
 
-  const boothMat = new THREE.MeshStandardMaterial({ color: 0x475569 });
+  // 실제 평면도가 깔려 있으면 박스는 참고용 윤곽만 — 반투명하게 해서
+  // 사진이 비쳐 보이게 한다. 없으면 불투명한 박스로 부스 형태를 표현한다.
+  const boothMat = bgImage
+    ? new THREE.MeshStandardMaterial({ color: 0x2563eb, transparent: true, opacity: 0.25 })
+    : new THREE.MeshStandardMaterial({ color: 0x475569 });
   const boothHeight = Math.max(1, diag * 0.04);
   geometry.booths.forEach((b) => {
     const box = new THREE.Mesh(new THREE.BoxGeometry(b.w, boothHeight, b.h), boothMat);

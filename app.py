@@ -1,15 +1,21 @@
 import json
 import os
 import threading
+import uuid
 from datetime import datetime, timezone
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
+from werkzeug.utils import secure_filename
 
 from models import Booth, Layout, SimResult, SimRun, Venue, db
 from simulation import run_simulation
 from tiled_import import LayoutImportError, parse_layout_json
 
+ALLOWED_IMAGE_EXT = {"png", "jpg", "jpeg", "webp"}
+
 app = Flask(__name__)
+UPLOAD_DIR = os.path.join(app.static_folder, "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 # DATABASE_URL: 대부분의 PaaS(Railway/Render/Fly)가 Postgres를 붙이면 이 env var로
 # 접속 문자열을 주입한다. 없으면 로컬 SQLite로 떨어진다 — 개발/PoC 단계 그대로.
 _db_url = os.environ.get("DATABASE_URL", "sqlite:///rodo.db")
@@ -42,6 +48,7 @@ def upload_layout():
     venue_name = request.form.get("venue_name", "").strip()
     layout_name = request.form.get("layout_name", "").strip()
     file = request.files.get("layout_file")
+    floor_image = request.files.get("floor_image")  # 선택: 실제 평면도 이미지
 
     if not venue_name or not layout_name or not file:
         return render_template("upload.html", error="행사장 이름, 배치안 이름, 배치도 JSON 파일을 모두 입력하세요.")
@@ -51,6 +58,14 @@ def upload_layout():
         (width, height), (ex, ey), (xx, xy), booths = parse_layout_json(data)
     except (LayoutImportError, ValueError, json.JSONDecodeError) as e:
         return render_template("upload.html", error=f"배치도를 읽지 못했습니다: {e}")
+
+    floor_image_filename = None
+    if floor_image and floor_image.filename:
+        ext = floor_image.filename.rsplit(".", 1)[-1].lower() if "." in floor_image.filename else ""
+        if ext not in ALLOWED_IMAGE_EXT:
+            return render_template("upload.html", error="평면도 이미지는 png/jpg/jpeg/webp만 지원합니다.")
+        floor_image_filename = f"{uuid.uuid4().hex}_{secure_filename(floor_image.filename)}"
+        floor_image.save(os.path.join(UPLOAD_DIR, floor_image_filename))
 
     venue = Venue(name=venue_name, width=width, height=height)
     db.session.add(venue)
@@ -63,6 +78,7 @@ def upload_layout():
         entrance_y=ey,
         exit_x=xx,
         exit_y=xy,
+        floor_image_filename=floor_image_filename,
     )
     db.session.add(layout)
     db.session.flush()
@@ -150,6 +166,9 @@ def _layout_geometry(layout):
         "entrance": {"x": layout.entrance_x, "y": layout.entrance_y},
         "exit": {"x": layout.exit_x, "y": layout.exit_y},
         "booths": [{"id": b.id, "name": b.name, "x": b.x, "y": b.y, "w": b.w, "h": b.h} for b in layout.booths],
+        "floor_image_url": url_for("static", filename=f"uploads/{layout.floor_image_filename}")
+        if layout.floor_image_filename
+        else None,
     }
 
 

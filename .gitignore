@@ -6,3 +6,4 @@ instance/
 .gstack/
 prototypes/.venv312/
 prototypes/*.pt
+static/uploads/
