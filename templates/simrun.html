@@ -34,6 +34,11 @@ async function poll() {
       </div>
       <p class="muted">마우스로 드래그하면 회전, 스크롤하면 확대/축소됩니다.</p>
       <div id="venue-3d" style="width:100%;height:360px;border-radius:10px;overflow:hidden"></div>
+      <div style="display:flex;align-items:center;gap:.5rem;margin-top:.5rem;font-size:.82rem;color:var(--muted)">
+        <span>낮음</span>
+        <div style="flex:1;height:10px;border-radius:5px;background:linear-gradient(to right,#4ade80,#facc15,#dc2626)"></div>
+        <span>혼잡 높음</span>
+      </div>
       <h3 style="margin-top:1.5rem">혼잡 구간 상위</h3>
       <table><tr><th>구간</th><th>혼잡도</th></tr>${
         data.bottleneck_ranking.slice(0, 5).map(r => `<tr><td>${r.name}</td><td>${r.congestion_score}</td></tr>`).join("")
