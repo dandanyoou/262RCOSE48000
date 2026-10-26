@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 from datetime import datetime, timezone
 
@@ -9,7 +10,13 @@ from simulation import run_simulation
 from tiled_import import LayoutImportError, parse_layout_json
 
 app = Flask(__name__)
-app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///rodo.db"
+# DATABASE_URL: 대부분의 PaaS(Railway/Render/Fly)가 Postgres를 붙이면 이 env var로
+# 접속 문자열을 주입한다. 없으면 로컬 SQLite로 떨어진다 — 개발/PoC 단계 그대로.
+_db_url = os.environ.get("DATABASE_URL", "sqlite:///rodo.db")
+# Heroku/Railway류는 여전히 "postgres://"를 주는데 SQLAlchemy 1.4+는 "postgresql://"만 받는다.
+if _db_url.startswith("postgres://"):
+    _db_url = _db_url.replace("postgres://", "postgresql://", 1)
+app.config["SQLALCHEMY_DATABASE_URI"] = _db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 db.init_app(app)
 
@@ -178,4 +185,9 @@ def compare():
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5050)
+    # 로컬 개발용 진입점. 배포는 gunicorn(Procfile)이 app:app을 직접 들고 간다 —
+    # 이 블록은 실행되지 않는다. debug는 환경변수로만 켜지게 해서 프로덕션에
+    # 디버거가 실수로 노출되는 사고(원격 코드 실행 취약점)를 막는다.
+    debug = os.environ.get("FLASK_DEBUG") == "1"
+    port = int(os.environ.get("PORT", 5050))
+    app.run(debug=debug, port=port)
