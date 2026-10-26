@@ -19,6 +19,17 @@ python3 app.py
 
 브라우저에서 http://127.0.0.1:5050 접속.
 
+## 테스트
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+`tests/test_tiled_import.py`(배치도 파싱), `tests/test_simulation.py`(시뮬레이션
+엔진 — 결정성, 장애물 회피, 배치안 간 결과 차이), `tests/test_app.py`(업로드·
+시뮬레이션 실행·비교 라우트)를 커버합니다.
+
 ## 한번 돌려보기
 
 1. `/layouts/upload`에서 `sample_layouts/layout_a_center_aisle.json` 업로드

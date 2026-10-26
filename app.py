@@ -100,7 +100,7 @@ def view_layout(layout_id):
 def _execute_simrun(app_obj, simrun_id):
     """백그라운드 스레드에서 실행 — D3: HTTP 요청과 동기로 묶지 않는다."""
     with app_obj.app_context():
-        simrun = SimRun.query.get(simrun_id)
+        simrun = db.session.get(SimRun, simrun_id)
         if simrun is None:
             return
         try:
