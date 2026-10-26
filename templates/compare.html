@@ -10,15 +10,15 @@
 </div>
 
 <div class="card">
-  <h3>혼잡도 히트맵 (같은 색 스케일)</h3>
+  <h3>혼잡도 3D 지도 (같은 색 스케일, 드래그로 회전·스크롤로 확대)</h3>
   <div style="display:flex; gap:1rem; flex-wrap:wrap">
     <div style="flex:1; min-width:280px">
       <p class="muted">A — {{ a.layout.name }}</p>
-      <canvas id="canvas-a" width="440" height="300" style="width:100%;border-radius:10px"></canvas>
+      <div id="venue-3d-a" style="width:100%;height:320px;border-radius:10px;overflow:hidden"></div>
     </div>
     <div style="flex:1; min-width:280px">
       <p class="muted">B — {{ b.layout.name }}</p>
-      <canvas id="canvas-b" width="440" height="300" style="width:100%;border-radius:10px"></canvas>
+      <div id="venue-3d-b" style="width:100%;height:320px;border-radius:10px;overflow:hidden"></div>
     </div>
   </div>
 </div>
@@ -35,14 +35,23 @@
 </div>
 <p class="muted">PDF 내보내기는 PoC 1차에서 범위 밖입니다(D1) — 필요하면 이 화면을 인쇄/스크린샷으로 대체하세요.</p>
 
-<script src="{{ url_for('static', filename='heatmap.js') }}"></script>
-<script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import { render3DVenue } from "{{ url_for('static', filename='heatmap3d.js') }}";
+
 const aGeom = {{ a_geom_json|safe }};
 const bGeom = {{ b_geom_json|safe }};
 const aHeat = {{ a_heatmap_json|safe }};
 const bHeat = {{ b_heatmap_json|safe }};
 const sharedMax = Math.max(1, ...aHeat.cells.map(c => c.density), ...bHeat.cells.map(c => c.density));
-renderHeatmap(document.getElementById("canvas-a"), aGeom, aHeat, { maxDensity: sharedMax });
-renderHeatmap(document.getElementById("canvas-b"), bGeom, bHeat, { maxDensity: sharedMax });
+render3DVenue(document.getElementById("venue-3d-a"), aGeom, aHeat, { maxDensity: sharedMax });
+render3DVenue(document.getElementById("venue-3d-b"), bGeom, bHeat, { maxDensity: sharedMax });
 </script>
 {% endblock %}
