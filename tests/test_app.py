@@ -4,19 +4,20 @@ import json
 import pytest
 
 import app as app_module
-from models import db
 
 
 @pytest.fixture
 def client():
-    app_module.app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
-    app_module.app.config["TESTING"] = True
-    with app_module.app.app_context():
-        db.create_all()
-    with app_module.app.test_client() as c:
+    # create_app()으로 완전히 새 Flask 앱 + 새 SQLAlchemy 엔진을 만든다.
+    # 전역 app.config를 바꿔치기하는 방식은 쓰지 않는다 — Flask-SQLAlchemy가
+    # 엔진을 앱당 한 번만 캐싱해서, 나중에 config를 바꿔도 이미 만들어진
+    # "진짜 파일 DB" 엔진을 계속 쓴다. 그 상태에서 테스트가 drop_all()을
+    # 부르면 실제 로컬 개발 DB가 통째로 날아간다 — 실제로 이 세션에서 한
+    # 번 일어났던 사고라 이 방식으로 바꿨다.
+    test_app = app_module.create_app(database_uri="sqlite:///:memory:")
+    test_app.config["TESTING"] = True
+    with test_app.test_client() as c:
         yield c
-    with app_module.app.app_context():
-        db.drop_all()
 
 
 SIMPLE_LAYOUT = {

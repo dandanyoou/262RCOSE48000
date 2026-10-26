@@ -13,88 +13,191 @@ from tiled_import import LayoutImportError, parse_layout_json
 
 ALLOWED_IMAGE_EXT = {"png", "jpg", "jpeg", "webp"}
 
-app = Flask(__name__)
-UPLOAD_DIR = os.path.join(app.static_folder, "uploads")
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-# DATABASE_URL: 대부분의 PaaS(Railway/Render/Fly)가 Postgres를 붙이면 이 env var로
-# 접속 문자열을 주입한다. 없으면 로컬 SQLite로 떨어진다 — 개발/PoC 단계 그대로.
-_db_url = os.environ.get("DATABASE_URL", "sqlite:///rodo.db")
-# Heroku/Railway류는 여전히 "postgres://"를 주는데 SQLAlchemy 1.4+는 "postgresql://"만 받는다.
-if _db_url.startswith("postgres://"):
-    _db_url = _db_url.replace("postgres://", "postgresql://", 1)
-app.config["SQLALCHEMY_DATABASE_URI"] = _db_url
-app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-db.init_app(app)
-
-with app.app_context():
-    db.create_all()
-
 
 def now():
     return datetime.now(timezone.utc)
 
 
-@app.route("/")
-def index():
-    venues = Venue.query.order_by(Venue.created_at.desc()).all()
-    return render_template("index.html", venues=venues)
+def create_app(database_uri=None):
+    """앱 팩토리. 라우트를 전부 안에 두는 이유는 단 하나 — 테스트에서 완전히
+    독립된 앱 인스턴스(= 독립된 SQLAlchemy 엔진)를 만들기 위해서다.
+
+    이전엔 모듈 레벨 app = Flask(__name__) 하나만 쓰고 테스트에서
+    app.config["SQLALCHEMY_DATABASE_URI"]를 :memory:로 바꿔치기했는데,
+    Flask-SQLAlchemy가 엔진을 앱당 한 번만 만들고 캐싱하기 때문에 설정을
+    나중에 바꿔도 이미 만들어진 "진짜 파일 DB" 엔진을 계속 썼다. 그 상태로
+    테스트의 db.drop_all()이 실행되면서 로컬 개발 DB(instance/rodo.db)의
+    테이블이 통째로 날아갔다 — 실제로 이 세션에서 한 번 일어난 사고다.
+    팩토리 패턴은 호출할 때마다 완전히 새 엔진을 만들어서 이 문제 자체가
+    생길 수 없게 한다.
+    """
+    app = Flask(__name__)
+    upload_dir = os.path.join(app.static_folder, "uploads")
+    os.makedirs(upload_dir, exist_ok=True)
+
+    # DATABASE_URL: 대부분의 PaaS(Railway/Render/Fly)가 Postgres를 붙이면 이
+    # env var로 접속 문자열을 주입한다. 없으면 로컬 SQLite로 떨어진다.
+    db_url = database_uri or os.environ.get("DATABASE_URL", "sqlite:///rodo.db")
+    if db_url.startswith("postgres://"):
+        db_url = db_url.replace("postgres://", "postgresql://", 1)
+    app.config["SQLALCHEMY_DATABASE_URI"] = db_url
+    app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+    db.init_app(app)
+
+    with app.app_context():
+        db.create_all()
+
+    @app.route("/")
+    def index():
+        venues = Venue.query.order_by(Venue.created_at.desc()).all()
+        return render_template("index.html", venues=venues)
+
+    @app.route("/layouts/upload", methods=["GET", "POST"])
+    def upload_layout():
+        if request.method == "GET":
+            return render_template("upload.html", error=None)
+
+        venue_name = request.form.get("venue_name", "").strip()
+        layout_name = request.form.get("layout_name", "").strip()
+        file = request.files.get("layout_file")
+        floor_image = request.files.get("floor_image")  # 선택: 실제 평면도 이미지
+
+        if not venue_name or not layout_name or not file:
+            return render_template("upload.html", error="행사장 이름, 배치안 이름, 배치도 JSON 파일을 모두 입력하세요.")
+
+        try:
+            data = json.load(file.stream)
+            (width, height), (ex, ey), (xx, xy), booths = parse_layout_json(data)
+        except (LayoutImportError, ValueError, json.JSONDecodeError) as e:
+            return render_template("upload.html", error=f"배치도를 읽지 못했습니다: {e}")
+
+        floor_image_filename = None
+        if floor_image and floor_image.filename:
+            ext = floor_image.filename.rsplit(".", 1)[-1].lower() if "." in floor_image.filename else ""
+            if ext not in ALLOWED_IMAGE_EXT:
+                return render_template("upload.html", error="평면도 이미지는 png/jpg/jpeg/webp만 지원합니다.")
+            floor_image_filename = f"{uuid.uuid4().hex}_{secure_filename(floor_image.filename)}"
+            floor_image.save(os.path.join(upload_dir, floor_image_filename))
+
+        venue = Venue(name=venue_name, width=width, height=height)
+        db.session.add(venue)
+        db.session.flush()
+
+        layout = Layout(
+            venue_id=venue.id,
+            name=layout_name,
+            entrance_x=ex,
+            entrance_y=ey,
+            exit_x=xx,
+            exit_y=xy,
+            floor_image_filename=floor_image_filename,
+        )
+        db.session.add(layout)
+        db.session.flush()
+
+        for b in booths:
+            db.session.add(
+                Booth(layout_id=layout.id, name=b["name"], x=b["x"], y=b["y"], w=b["w"], h=b["h"], stay_type=b["stay_type"])
+            )
+
+        db.session.commit()
+        return redirect(url_for("view_layout", layout_id=layout.id))
+
+    @app.route("/layouts/<int:layout_id>")
+    def view_layout(layout_id):
+        layout = Layout.query.get_or_404(layout_id)
+        simruns = SimRun.query.filter_by(layout_id=layout_id).order_by(SimRun.created_at.desc()).all()
+        return render_template("layout.html", layout=layout, venue=layout.venue, booths=layout.booths, simruns=simruns)
+
+    @app.route("/layouts/<int:layout_id>/simruns", methods=["POST"])
+    def create_simrun(layout_id):
+        layout = Layout.query.get_or_404(layout_id)
+        try:
+            visitor_count = int(request.form.get("visitor_count", "500"))
+        except ValueError:
+            visitor_count = 500
+        visitor_count = max(10, min(visitor_count, 5000))
+
+        simrun = SimRun(layout_id=layout.id, visitor_count=visitor_count, status="pending")
+        db.session.add(simrun)
+        db.session.commit()
+
+        thread = threading.Thread(target=_execute_simrun, args=(app, simrun.id), daemon=True)
+        thread.start()
+
+        return redirect(url_for("view_simrun", simrun_id=simrun.id))
+
+    @app.route("/simruns/<int:simrun_id>")
+    def view_simrun(simrun_id):
+        simrun = SimRun.query.get_or_404(simrun_id)
+        return render_template("simrun.html", simrun=simrun)
+
+    @app.route("/simruns/<int:simrun_id>.json")
+    def simrun_status_json(simrun_id):
+        simrun = SimRun.query.get_or_404(simrun_id)
+        payload = {
+            "id": simrun.id,
+            "status": simrun.status,
+            "error": simrun.error,
+            "visitor_count": simrun.visitor_count,
+            "layout": _layout_geometry(simrun.layout),
+        }
+        if simrun.result:
+            payload["booth_stats"] = json.loads(simrun.result.booth_stats_json)
+            payload["bottleneck_ranking"] = json.loads(simrun.result.bottleneck_ranking_json)
+            payload["overall_congestion_score"] = simrun.result.overall_congestion_score
+            payload["heatmap_cells"] = json.loads(simrun.result.heatmap_cells_json)
+            payload["cell_size"] = simrun.result.cell_size
+        return jsonify(payload)
+
+    @app.route("/compare")
+    def compare():
+        a_id = request.args.get("a", type=int)
+        b_id = request.args.get("b", type=int)
+        if not a_id or not b_id:
+            layouts = Layout.query.all()
+            return render_template("compare_pick.html", layouts=layouts)
+
+        a = SimRun.query.get_or_404(a_id)
+        b = SimRun.query.get_or_404(b_id)
+        if a.status != "done" or b.status != "done":
+            abort(400, "두 시뮬레이션이 모두 완료되어야 비교할 수 있습니다.")
+
+        more_congested = "A" if a.result.overall_congestion_score > b.result.overall_congestion_score else "B"
+        if a.result.overall_congestion_score == b.result.overall_congestion_score:
+            more_congested = "동일"
+
+        return render_template(
+            "compare.html",
+            a=a,
+            b=b,
+            a_ranking=json.loads(a.result.bottleneck_ranking_json),
+            b_ranking=json.loads(b.result.bottleneck_ranking_json),
+            a_geom_json=json.dumps(_layout_geometry(a.layout), ensure_ascii=False),
+            b_geom_json=json.dumps(_layout_geometry(b.layout), ensure_ascii=False),
+            a_heatmap_json=json.dumps(
+                {"cells": json.loads(a.result.heatmap_cells_json), "cell_size": a.result.cell_size}, ensure_ascii=False
+            ),
+            b_heatmap_json=json.dumps(
+                {"cells": json.loads(b.result.heatmap_cells_json), "cell_size": b.result.cell_size}, ensure_ascii=False
+            ),
+            more_congested=more_congested,
+        )
+
+    return app
 
 
-@app.route("/layouts/upload", methods=["GET", "POST"])
-def upload_layout():
-    if request.method == "GET":
-        return render_template("upload.html", error=None)
-
-    venue_name = request.form.get("venue_name", "").strip()
-    layout_name = request.form.get("layout_name", "").strip()
-    file = request.files.get("layout_file")
-    floor_image = request.files.get("floor_image")  # 선택: 실제 평면도 이미지
-
-    if not venue_name or not layout_name or not file:
-        return render_template("upload.html", error="행사장 이름, 배치안 이름, 배치도 JSON 파일을 모두 입력하세요.")
-
-    try:
-        data = json.load(file.stream)
-        (width, height), (ex, ey), (xx, xy), booths = parse_layout_json(data)
-    except (LayoutImportError, ValueError, json.JSONDecodeError) as e:
-        return render_template("upload.html", error=f"배치도를 읽지 못했습니다: {e}")
-
-    floor_image_filename = None
-    if floor_image and floor_image.filename:
-        ext = floor_image.filename.rsplit(".", 1)[-1].lower() if "." in floor_image.filename else ""
-        if ext not in ALLOWED_IMAGE_EXT:
-            return render_template("upload.html", error="평면도 이미지는 png/jpg/jpeg/webp만 지원합니다.")
-        floor_image_filename = f"{uuid.uuid4().hex}_{secure_filename(floor_image.filename)}"
-        floor_image.save(os.path.join(UPLOAD_DIR, floor_image_filename))
-
-    venue = Venue(name=venue_name, width=width, height=height)
-    db.session.add(venue)
-    db.session.flush()
-
-    layout = Layout(
-        venue_id=venue.id,
-        name=layout_name,
-        entrance_x=ex,
-        entrance_y=ey,
-        exit_x=xx,
-        exit_y=xy,
-        floor_image_filename=floor_image_filename,
-    )
-    db.session.add(layout)
-    db.session.flush()
-
-    for b in booths:
-        db.session.add(Booth(layout_id=layout.id, name=b["name"], x=b["x"], y=b["y"], w=b["w"], h=b["h"], stay_type=b["stay_type"]))
-
-    db.session.commit()
-    return redirect(url_for("view_layout", layout_id=layout.id))
-
-
-@app.route("/layouts/<int:layout_id>")
-def view_layout(layout_id):
-    layout = Layout.query.get_or_404(layout_id)
-    simruns = SimRun.query.filter_by(layout_id=layout_id).order_by(SimRun.created_at.desc()).all()
-    return render_template("layout.html", layout=layout, venue=layout.venue, booths=layout.booths, simruns=simruns)
+def _layout_geometry(layout):
+    return {
+        "venue_width": layout.venue.width,
+        "venue_height": layout.venue.height,
+        "entrance": {"x": layout.entrance_x, "y": layout.entrance_y},
+        "exit": {"x": layout.exit_x, "y": layout.exit_y},
+        "booths": [{"id": b.id, "name": b.name, "x": b.x, "y": b.y, "w": b.w, "h": b.h} for b in layout.booths],
+        "floor_image_url": url_for("static", filename=f"uploads/{layout.floor_image_filename}")
+        if layout.floor_image_filename
+        else None,
+    }
 
 
 def _execute_simrun(app_obj, simrun_id):
@@ -134,97 +237,7 @@ def _execute_simrun(app_obj, simrun_id):
             db.session.commit()
 
 
-@app.route("/layouts/<int:layout_id>/simruns", methods=["POST"])
-def create_simrun(layout_id):
-    layout = Layout.query.get_or_404(layout_id)
-    try:
-        visitor_count = int(request.form.get("visitor_count", "500"))
-    except ValueError:
-        visitor_count = 500
-    visitor_count = max(10, min(visitor_count, 5000))
-
-    simrun = SimRun(layout_id=layout.id, visitor_count=visitor_count, status="pending")
-    db.session.add(simrun)
-    db.session.commit()
-
-    thread = threading.Thread(target=_execute_simrun, args=(app, simrun.id), daemon=True)
-    thread.start()
-
-    return redirect(url_for("view_simrun", simrun_id=simrun.id))
-
-
-@app.route("/simruns/<int:simrun_id>")
-def view_simrun(simrun_id):
-    simrun = SimRun.query.get_or_404(simrun_id)
-    return render_template("simrun.html", simrun=simrun)
-
-
-def _layout_geometry(layout):
-    return {
-        "venue_width": layout.venue.width,
-        "venue_height": layout.venue.height,
-        "entrance": {"x": layout.entrance_x, "y": layout.entrance_y},
-        "exit": {"x": layout.exit_x, "y": layout.exit_y},
-        "booths": [{"id": b.id, "name": b.name, "x": b.x, "y": b.y, "w": b.w, "h": b.h} for b in layout.booths],
-        "floor_image_url": url_for("static", filename=f"uploads/{layout.floor_image_filename}")
-        if layout.floor_image_filename
-        else None,
-    }
-
-
-@app.route("/simruns/<int:simrun_id>.json")
-def simrun_status_json(simrun_id):
-    simrun = SimRun.query.get_or_404(simrun_id)
-    payload = {
-        "id": simrun.id,
-        "status": simrun.status,
-        "error": simrun.error,
-        "visitor_count": simrun.visitor_count,
-        "layout": _layout_geometry(simrun.layout),
-    }
-    if simrun.result:
-        payload["booth_stats"] = json.loads(simrun.result.booth_stats_json)
-        payload["bottleneck_ranking"] = json.loads(simrun.result.bottleneck_ranking_json)
-        payload["overall_congestion_score"] = simrun.result.overall_congestion_score
-        payload["heatmap_cells"] = json.loads(simrun.result.heatmap_cells_json)
-        payload["cell_size"] = simrun.result.cell_size
-    return jsonify(payload)
-
-
-@app.route("/compare")
-def compare():
-    a_id = request.args.get("a", type=int)
-    b_id = request.args.get("b", type=int)
-    if not a_id or not b_id:
-        layouts = Layout.query.all()
-        return render_template("compare_pick.html", layouts=layouts)
-
-    a = SimRun.query.get_or_404(a_id)
-    b = SimRun.query.get_or_404(b_id)
-    if a.status != "done" or b.status != "done":
-        abort(400, "두 시뮬레이션이 모두 완료되어야 비교할 수 있습니다.")
-
-    more_congested = "A" if a.result.overall_congestion_score > b.result.overall_congestion_score else "B"
-    if a.result.overall_congestion_score == b.result.overall_congestion_score:
-        more_congested = "동일"
-
-    return render_template(
-        "compare.html",
-        a=a,
-        b=b,
-        a_ranking=json.loads(a.result.bottleneck_ranking_json),
-        b_ranking=json.loads(b.result.bottleneck_ranking_json),
-        a_geom_json=json.dumps(_layout_geometry(a.layout), ensure_ascii=False),
-        b_geom_json=json.dumps(_layout_geometry(b.layout), ensure_ascii=False),
-        a_heatmap_json=json.dumps(
-            {"cells": json.loads(a.result.heatmap_cells_json), "cell_size": a.result.cell_size}, ensure_ascii=False
-        ),
-        b_heatmap_json=json.dumps(
-            {"cells": json.loads(b.result.heatmap_cells_json), "cell_size": b.result.cell_size}, ensure_ascii=False
-        ),
-        more_congested=more_congested,
-    )
-
+app = create_app()
 
 if __name__ == "__main__":
     # 로컬 개발용 진입점. 배포는 gunicorn(Procfile)이 app:app을 직접 들고 간다 —
