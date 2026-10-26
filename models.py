@@ -68,6 +68,9 @@ class SimResult(db.Model):
     # [{"booth_id":..., "name":..., "congestion_score":...}] sorted desc
     bottleneck_ranking_json = db.Column(db.Text, nullable=False)
     overall_congestion_score = db.Column(db.Float, nullable=False)
+    # [{"x":.., "y":.., "density":..}, ...] — 캔버스 히트맵 렌더링용 원본 셀
+    heatmap_cells_json = db.Column(db.Text, nullable=False, default="[]")
+    cell_size = db.Column(db.Float, nullable=False, default=1.0)
 
 
 # FieldLog / Accuracy / SegmentWeight: schema only for PoC round 1 (D1) —

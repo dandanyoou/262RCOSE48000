@@ -104,6 +104,8 @@ def _execute_simrun(app_obj, simrun_id):
                     booth_stats_json=json.dumps(result["booth_stats"], ensure_ascii=False),
                     bottleneck_ranking_json=json.dumps(result["bottleneck_ranking"], ensure_ascii=False),
                     overall_congestion_score=result["overall_congestion_score"],
+                    heatmap_cells_json=json.dumps(result["heatmap_cells"], ensure_ascii=False),
+                    cell_size=result["cell_size"],
                 )
             )
             simrun.status = "done"
@@ -141,6 +143,16 @@ def view_simrun(simrun_id):
     return render_template("simrun.html", simrun=simrun)
 
 
+def _layout_geometry(layout):
+    return {
+        "venue_width": layout.venue.width,
+        "venue_height": layout.venue.height,
+        "entrance": {"x": layout.entrance_x, "y": layout.entrance_y},
+        "exit": {"x": layout.exit_x, "y": layout.exit_y},
+        "booths": [{"id": b.id, "name": b.name, "x": b.x, "y": b.y, "w": b.w, "h": b.h} for b in layout.booths],
+    }
+
+
 @app.route("/simruns/<int:simrun_id>.json")
 def simrun_status_json(simrun_id):
     simrun = SimRun.query.get_or_404(simrun_id)
@@ -149,11 +161,14 @@ def simrun_status_json(simrun_id):
         "status": simrun.status,
         "error": simrun.error,
         "visitor_count": simrun.visitor_count,
+        "layout": _layout_geometry(simrun.layout),
     }
     if simrun.result:
         payload["booth_stats"] = json.loads(simrun.result.booth_stats_json)
         payload["bottleneck_ranking"] = json.loads(simrun.result.bottleneck_ranking_json)
         payload["overall_congestion_score"] = simrun.result.overall_congestion_score
+        payload["heatmap_cells"] = json.loads(simrun.result.heatmap_cells_json)
+        payload["cell_size"] = simrun.result.cell_size
     return jsonify(payload)
 
 
@@ -180,6 +195,14 @@ def compare():
         b=b,
         a_ranking=json.loads(a.result.bottleneck_ranking_json),
         b_ranking=json.loads(b.result.bottleneck_ranking_json),
+        a_geom_json=json.dumps(_layout_geometry(a.layout), ensure_ascii=False),
+        b_geom_json=json.dumps(_layout_geometry(b.layout), ensure_ascii=False),
+        a_heatmap_json=json.dumps(
+            {"cells": json.loads(a.result.heatmap_cells_json), "cell_size": a.result.cell_size}, ensure_ascii=False
+        ),
+        b_heatmap_json=json.dumps(
+            {"cells": json.loads(b.result.heatmap_cells_json), "cell_size": b.result.cell_size}, ensure_ascii=False
+        ),
         more_congested=more_congested,
     )
 

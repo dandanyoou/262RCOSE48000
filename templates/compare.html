@@ -2,26 +2,47 @@
 {% block content %}
 <h2>배치안 비교</h2>
 <div class="card">
-  <h3>{% if more_congested == '동일' %}두 배치안의 혼잡도가 동일합니다{% else %}배치안 {{ more_congested }}가 더 혼잡합니다{% endif %}</h3>
-  <table>
-    <tr><th></th><th>A — {{ a.layout.name }}</th><th>B — {{ b.layout.name }}</th></tr>
-    <tr><td>방문자 수</td><td>{{ a.visitor_count }}</td><td>{{ b.visitor_count }}</td></tr>
-    <tr><td>종합 혼잡도 점수</td><td>{{ a.result.overall_congestion_score }}</td><td>{{ b.result.overall_congestion_score }}</td></tr>
-  </table>
+  <h3 style="margin:0">{% if more_congested == '동일' %}두 배치안의 혼잡도가 동일합니다{% else %}배치안 {{ more_congested }}가 더 혼잡합니다{% endif %}</h3>
+  <div class="stat-row" style="margin-top:1rem">
+    <div class="stat"><div class="num">{{ a.result.overall_congestion_score }}</div><div class="label">A — {{ a.layout.name }}</div></div>
+    <div class="stat"><div class="num">{{ b.result.overall_congestion_score }}</div><div class="label">B — {{ b.layout.name }}</div></div>
+  </div>
 </div>
+
+<div class="card">
+  <h3>혼잡도 히트맵 (같은 색 스케일)</h3>
+  <div style="display:flex; gap:1rem; flex-wrap:wrap">
+    <div style="flex:1; min-width:280px">
+      <p class="muted">A — {{ a.layout.name }}</p>
+      <canvas id="canvas-a" width="440" height="300" style="width:100%;border-radius:10px"></canvas>
+    </div>
+    <div style="flex:1; min-width:280px">
+      <p class="muted">B — {{ b.layout.name }}</p>
+      <canvas id="canvas-b" width="440" height="300" style="width:100%;border-radius:10px"></canvas>
+    </div>
+  </div>
+</div>
+
 <div class="card">
   <h3>혼잡 구간 상위 5곳</h3>
   <table>
     <tr><th>A — {{ a.layout.name }}</th><th>B — {{ b.layout.name }}</th></tr>
     <tr>
-      <td>
-        <ol>{% for r in a_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol>
-      </td>
-      <td>
-        <ol>{% for r in b_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol>
-      </td>
+      <td><ol>{% for r in a_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol></td>
+      <td><ol>{% for r in b_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol></td>
     </tr>
   </table>
 </div>
 <p class="muted">PDF 내보내기는 PoC 1차에서 범위 밖입니다(D1) — 필요하면 이 화면을 인쇄/스크린샷으로 대체하세요.</p>
+
+<script src="{{ url_for('static', filename='heatmap.js') }}"></script>
+<script>
+const aGeom = {{ a_geom_json|safe }};
+const bGeom = {{ b_geom_json|safe }};
+const aHeat = {{ a_heatmap_json|safe }};
+const bHeat = {{ b_heatmap_json|safe }};
+const sharedMax = Math.max(1, ...aHeat.cells.map(c => c.density), ...bHeat.cells.map(c => c.density));
+renderHeatmap(document.getElementById("canvas-a"), aGeom, aHeat, { maxDensity: sharedMax });
+renderHeatmap(document.getElementById("canvas-b"), bGeom, bHeat, { maxDensity: sharedMax });
+</script>
 {% endblock %}

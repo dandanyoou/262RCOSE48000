@@ -182,8 +182,18 @@ def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_
     bottleneck_ranking.sort(key=lambda r: r["congestion_score"], reverse=True)
     overall_congestion_score = round(sum(r["congestion_score"] for r in bottleneck_ranking[:3]), 3)
 
+    # 캔버스 히트맵용 원본 셀 데이터 (정규화는 프론트에서 — 레이아웃마다 최대
+    # 밀도가 다르므로 비교 화면에서는 두 배치안 공통 스케일로 맞춰야 한다).
+    heatmap_cells = [
+        {"x": round((cx + 0.5) * CELL_SIZE, 2), "y": round((cy + 0.5) * CELL_SIZE, 2), "density": round(density, 3)}
+        for (cx, cy), density in cell_max_density.items()
+        if density > 0
+    ]
+
     return {
         "booth_stats": booth_stats,
         "bottleneck_ranking": bottleneck_ranking,
         "overall_congestion_score": overall_congestion_score,
+        "heatmap_cells": heatmap_cells,
+        "cell_size": CELL_SIZE,
     }
