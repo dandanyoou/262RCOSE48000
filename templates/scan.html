@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>공간 스캔 (실험 기능)</h2>
+<p class="muted">휴대폰으로 열어서 공간을 천천히 한 바퀴 돌며 촬영하세요.
+걷는 속도로, 벽/바닥/부스가 겹쳐서 여러 각도로 보이게 찍을수록 결과가 좋습니다.
+<strong>Polycam 같은 전문 앱보다 정확도는 낮습니다</strong> — 이건 같은 원리를
+직접 구현해본 실험 버전입니다.</p>
+
+<div class="card">
+  <video id="preview" autoplay playsinline muted style="width:100%;border-radius:10px;background:#000;max-height:60vh"></video>
+  <div style="margin-top:1rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
+    <button id="btn-start">촬영 시작</button>
+    <button id="btn-stop" disabled style="background:#dc2626">촬영 종료</button>
+    <span id="rec-indicator" class="muted"></span>
+  </div>
+  <div id="error-box" class="error" style="display:none;margin-top:.8rem"></div>
+</div>
+
+<div class="card" id="upload-card" style="display:none">
+  <label>이 스캔의 이름</label>
+  <input id="scan-name" placeholder="예: 우리집 거실">
+  <button id="btn-upload">업로드하고 3D 재구성 시작</button>
+  <p class="muted" id="upload-status"></p>
+</div>
+
+<script>
+let stream, recorder, chunks = [];
+
+async function startCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } }, // 후면 카메라 우선
+      audio: false,
+    });
+    document.getElementById("preview").srcObject = stream;
+  } catch (e) {
+    showError("카메라 접근 실패: " + e.message + " (브라우저가 카메라 권한을 허용했는지 확인하세요. https가 아니면 대부분의 브라우저가 카메라를 막습니다.)");
+  }
+}
+
+function showError(msg) {
+  const box = document.getElementById("error-box");
+  box.textContent = msg;
+  box.style.display = "block";
+}
+
+document.getElementById("btn-start").onclick = async () => {
+  if (!stream) await startCamera();
+  if (!stream) return;
+  chunks = [];
+  const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9") ? "video/webm;codecs=vp9" : "video/webm";
+  recorder = new MediaRecorder(stream, { mimeType });
+  recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+  recorder.onstop = () => {
+    document.getElementById("upload-card").style.display = "block";
+  };
+  recorder.start();
+  document.getElementById("btn-start").disabled = true;
+  document.getElementById("btn-stop").disabled = false;
+  document.getElementById("rec-indicator").textContent = "촬영 중... 공간을 천천히 한 바퀴 도세요.";
+};
+
+document.getElementById("btn-stop").onclick = () => {
+  recorder.stop();
+  document.getElementById("btn-stop").disabled = true;
+  document.getElementById("rec-indicator").textContent = "촬영 완료. 아래에서 업로드하세요.";
+};
+
+document.getElementById("btn-upload").onclick = async () => {
+  const blob = new Blob(chunks, { type: "video/webm" });
+  const form = new FormData();
+  form.append("video", blob, "scan.webm");
+  form.append("name", document.getElementById("scan-name").value);
+
+  document.getElementById("upload-status").textContent = `업로드 중... (${(blob.size / 1024 / 1024).toFixed(1)}MB)`;
+  try {
+    const res = await fetch("{{ url_for('scan_upload') }}", { method: "POST", body: form });
+    const data = await res.json();
+    if (data.error) {
+      showError(data.error);
+      return;
+    }
+    window.location.href = data.redirect;
+  } catch (e) {
+    showError("업로드 실패: " + e.message);
+  }
+};
+</script>
+{% endblock %}

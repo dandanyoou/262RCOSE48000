@@ -3,15 +3,18 @@ import os
 import threading
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
 from werkzeug.utils import secure_filename
 
-from models import Booth, Layout, SimResult, SimRun, Venue, db
+from models import Booth, Layout, ScanSession, SimResult, SimRun, Venue, db
+from scan_reconstruct import reconstruct
 from simulation import run_simulation
 from tiled_import import LayoutImportError, parse_layout_json
 
 ALLOWED_IMAGE_EXT = {"png", "jpg", "jpeg", "webp"}
+ALLOWED_VIDEO_EXT = {"mp4", "mov", "webm", "m4v"}
 
 
 def now():
@@ -34,6 +37,8 @@ def create_app(database_uri=None):
     app = Flask(__name__)
     upload_dir = os.path.join(app.static_folder, "uploads")
     os.makedirs(upload_dir, exist_ok=True)
+    scan_video_dir = os.path.join(app.instance_path, "scan_videos")
+    os.makedirs(scan_video_dir, exist_ok=True)
 
     # DATABASE_URL: 대부분의 PaaS(Railway/Render/Fly)가 Postgres를 붙이면 이
     # env var로 접속 문자열을 주입한다. 없으면 로컬 SQLite로 떨어진다.
@@ -184,6 +189,53 @@ def create_app(database_uri=None):
             more_congested=more_congested,
         )
 
+    @app.route("/scan")
+    def scan_capture():
+        """휴대폰 브라우저로 바로 열어서 카메라로 공간을 촬영하는 페이지."""
+        return render_template("scan.html")
+
+    @app.route("/scan/upload", methods=["POST"])
+    def scan_upload():
+        video = request.files.get("video")
+        name = request.form.get("name", "").strip() or "이름 없는 스캔"
+        if not video or not video.filename:
+            return jsonify({"error": "영상 파일이 없습니다."}), 400
+
+        ext = video.filename.rsplit(".", 1)[-1].lower() if "." in video.filename else "webm"
+        if ext not in ALLOWED_VIDEO_EXT:
+            ext = "webm"  # MediaRecorder 기본 산출물은 확장자가 없는 경우가 많음
+        video_filename = f"{uuid.uuid4().hex}.{ext}"
+        video.save(os.path.join(scan_video_dir, video_filename))
+
+        scan = ScanSession(name=name, video_filename=video_filename, status="pending")
+        db.session.add(scan)
+        db.session.commit()
+
+        thread = threading.Thread(target=_execute_scan, args=(app, scan.id, scan_video_dir), daemon=True)
+        thread.start()
+
+        return jsonify({"scan_id": scan.id, "redirect": url_for("view_scan", scan_id=scan.id)})
+
+    @app.route("/scan/<int:scan_id>")
+    def view_scan(scan_id):
+        scan = ScanSession.query.get_or_404(scan_id)
+        return render_template("scan_view.html", scan=scan)
+
+    @app.route("/scan/<int:scan_id>.json")
+    def scan_status_json(scan_id):
+        scan = ScanSession.query.get_or_404(scan_id)
+        payload = {
+            "id": scan.id,
+            "name": scan.name,
+            "status": scan.status,
+            "error": scan.error,
+            "point_count": scan.point_count,
+            "camera_count": scan.camera_count,
+        }
+        if scan.status == "done" and scan.pointcloud_json:
+            payload["points"] = json.loads(scan.pointcloud_json)
+        return jsonify(payload)
+
     return app
 
 
@@ -234,6 +286,34 @@ def _execute_simrun(app_obj, simrun_id):
             simrun.status = "failed"
             simrun.error = str(e)
             simrun.finished_at = now()
+            db.session.commit()
+
+
+def _execute_scan(app_obj, scan_id, scan_video_dir):
+    """백그라운드 스레드에서 영상 -> 점군 재구성 실행 (D3와 같은 이유 —
+    HTTP 요청과 동기로 묶지 않는다. 재구성은 영상 길이에 따라 수십 초 걸릴 수
+    있다)."""
+    with app_obj.app_context():
+        scan = db.session.get(ScanSession, scan_id)
+        if scan is None:
+            return
+        try:
+            scan.status = "running"
+            db.session.commit()
+
+            video_path = Path(scan_video_dir) / scan.video_filename
+            cloud, camera_count = reconstruct(video_path)
+
+            scan.point_count = len(cloud)
+            scan.camera_count = camera_count
+            scan.pointcloud_json = json.dumps(cloud.tolist())
+            scan.status = "done"
+            scan.finished_at = now()
+            db.session.commit()
+        except Exception as e:  # noqa: BLE001 — surface to UI, never crash silently
+            scan.status = "failed"
+            scan.error = str(e)
+            scan.finished_at = now()
             db.session.commit()
 
 

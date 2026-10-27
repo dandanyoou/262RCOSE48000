@@ -9,6 +9,23 @@ def now():
     return datetime.now(timezone.utc)
 
 
+class ScanSession(db.Model):
+    """휴대폰 영상 -> 3D 점군 재구성 기록. 아직 Venue/Layout/Booth로 자동
+    변환하지는 않는다 (점군에서 벽/바닥/부스 경계를 뽑아내는 건 별도 작업) —
+    지금은 "실제로 찍어서 3D로 보는 것"까지만."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False)
+    video_filename = db.Column(db.String(300), nullable=False)
+    status = db.Column(db.String(20), default="pending")  # pending/running/done/failed
+    error = db.Column(db.Text, nullable=True)
+    point_count = db.Column(db.Integer, nullable=True)
+    camera_count = db.Column(db.Integer, nullable=True)
+    pointcloud_json = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=now)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+
 class Venue(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(200), nullable=False)

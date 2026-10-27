@@ -7,5 +7,6 @@ instance/
 prototypes/.venv312/
 prototypes/*.pt
 static/uploads/
+instance/scan_videos/
 .claude/
 .pytest_cache/
