@@ -97,7 +97,9 @@ async function poll() {
   if (data.status === "done") {
     const box = document.getElementById("result-box");
     const meshNote = data.has_mesh
-      ? `<p class="muted">면(메시)으로 재구성됨 — Poisson 표면 재구성이라 관측 안 된 부분도 매끈하게 "채워서" 메울 수 있습니다. 실제로 거기 벽이 있다는 보장은 아닙니다.</p>`
+      ? (data.mesh_method === "poisson"
+          ? `<p class="muted">면(메시)으로 재구성됨 — Poisson 방식이라 관측 안 된 부분도 매끈하게 "채워서" 메울 수 있습니다. 실제로 거기 벽이 있다는 보장은 아닙니다.</p>`
+          : `<p class="muted">면(메시)으로 재구성됨 — Ball Pivoting 방식이라, 실제로 점이 있는 곳만 면을 만들고 데이터 없는 곳은 구멍으로 남습니다(지어내지 않음).</p>`)
       : `<p class="muted">면(메시) 재구성이 이 환경에서 실행되지 않아 점군만 표시합니다.</p>`;
     box.innerHTML = `
       <div class="stat-row" style="margin:1rem 0 1.5rem">

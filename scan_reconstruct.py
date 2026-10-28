@@ -71,7 +71,7 @@ class ReconstructionError(ValueError):
     pass
 
 
-def reconstruct(video_path: Path, fps: float = 2.0):
+def reconstruct(video_path: Path, fps: float = 4.0):
     """반환: (point_cloud: (N,3) ndarray, camera_count: int)"""
     with tempfile.TemporaryDirectory() as tmp:
         frames = extract_frames(video_path, Path(tmp), fps=fps)
@@ -158,13 +158,13 @@ def _remove_outliers(cloud, keep_percentile=65.0):
     return cloud[dist_from_median <= cutoff]
 
 
-def generate_mesh(cloud, timeout=120):
+def generate_mesh(cloud, timeout=150):
     """점군을 면(벽/바닥처럼 보이는 표면)으로 바꾼다. open3d 서브프로세스가
-    없거나 실패하면 (None, None)을 돌려준다 — 호출하는 쪽은 이 경우 점군만
-    보여주는 것으로 처리해야 한다 (메싱은 "있으면 좋은" 단계지 필수 경로가
-    아니다)."""
+    없거나 실패하면 (None, None, None)을 돌려준다 — 호출하는 쪽은 이 경우
+    점군만 보여주는 것으로 처리해야 한다 (메싱은 "있으면 좋은" 단계지 필수
+    경로가 아니다)."""
     if not _MESH_VENV_PYTHON.exists():
-        return None, None
+        return None, None, None
     with tempfile.NamedTemporaryFile(suffix=".npy", delete=False) as f:
         cloud_path = Path(f.name)
     try:
@@ -174,12 +174,12 @@ def generate_mesh(cloud, timeout=120):
             capture_output=True, text=True, timeout=timeout,
         )
         if result.returncode != 0:
-            return None, None
+            return None, None, None
         data = json.loads(result.stdout)
         if "error" in data:
-            return None, None
-        return np.array(data["vertices"]), np.array(data["faces"], dtype=int)
+            return None, None, None
+        return np.array(data["vertices"]), np.array(data["faces"], dtype=int), data.get("method")
     except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
-        return None, None
+        return None, None, None
     finally:
         cloud_path.unlink(missing_ok=True)

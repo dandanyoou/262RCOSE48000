@@ -238,6 +238,7 @@ def create_app(database_uri=None):
             if scan.mesh_vertices_json:
                 payload["mesh_vertices"] = json.loads(scan.mesh_vertices_json)
                 payload["mesh_faces"] = json.loads(scan.mesh_faces_json)
+                payload["mesh_method"] = scan.mesh_method
         return jsonify(payload)
 
     return app
@@ -313,11 +314,12 @@ def _execute_scan(app_obj, scan_id, scan_video_dir):
             scan.pointcloud_json = json.dumps(cloud.tolist())
 
             # 메싱은 선택 단계 — 실패하거나 open3d venv가 없으면 점군만으로
-            # 처리한다(generate_mesh가 (None, None)을 돌려줌).
-            verts, faces = generate_mesh(cloud)
+            # 처리한다(generate_mesh가 (None, None, None)을 돌려줌).
+            verts, faces, method = generate_mesh(cloud)
             if verts is not None:
                 scan.mesh_vertices_json = json.dumps(verts.tolist())
                 scan.mesh_faces_json = json.dumps(faces.tolist())
+                scan.mesh_method = method
 
             scan.status = "done"
             scan.finished_at = now()

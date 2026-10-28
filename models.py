@@ -25,6 +25,7 @@ class ScanSession(db.Model):
     # 메싱(점 -> 면)은 선택 단계 — open3d venv가 없는 환경에서는 비어있다.
     mesh_vertices_json = db.Column(db.Text, nullable=True)
     mesh_faces_json = db.Column(db.Text, nullable=True)
+    mesh_method = db.Column(db.String(30), nullable=True)  # "ball_pivoting" | "poisson"
     created_at = db.Column(db.DateTime, default=now)
     finished_at = db.Column(db.DateTime, nullable=True)
 
