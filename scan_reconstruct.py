@@ -124,4 +124,26 @@ def reconstruct(video_path: Path, fps: float = 2.0):
             )
 
         cloud = np.vstack(all_points)
+        cloud = _remove_outliers(cloud)
+        if len(cloud) == 0:
+            raise ReconstructionError("이상치를 걸러내고 나니 남은 점이 없습니다 — 영상 자체가 많이 불안정했을 수 있습니다.")
         return cloud, camera_count
+
+
+def _remove_outliers(cloud, keep_percentile=65.0):
+    """일부 프레임 쌍의 카메라 자세 추정이 불안정하면(거의 평행한 광선 등),
+    삼각측량 결과가 수만~수십만 단위로 튀는 점이 섞여 나온다 — 번들 조정이
+    없어서 이런 점을 내부에서 걸러내지 못한다.
+
+    실제 테스트 영상 하나로 "중앙값으로부터 거리"의 백분위수 분포를 찍어보니
+    50퍼센타일 12, 60퍼센타일 17, 65퍼센타일 27, 70퍼센타일 52, 75퍼센타일 92,
+    100퍼센타일(최댓값) 205600 — 60~65퍼센타일 지점부터 거리가 폭발적으로
+    커지기 시작했다. 그 경계를 기준으로 잘라서 "믿을 만한 점 65%"만 남긴다.
+
+    이 65라는 숫자는 영상 하나로 경험적으로 정한 값이다 — 다른 영상에서는
+    폭발이 시작되는 지점이 다를 수 있어 보수적인 기본값일 뿐, 보장된 임계치가
+    아니다."""
+    median = np.median(cloud, axis=0)
+    dist_from_median = np.linalg.norm(cloud - median, axis=1)
+    cutoff = np.percentile(dist_from_median, keep_percentile)
+    return cloud[dist_from_median <= cutoff]
