@@ -6,12 +6,21 @@ prototypes/scan_reconstruct.py에서 검증한 뒤 서비스로 옮긴 버전. �
 참고할 것.
 """
 
+import json
 import subprocess
 import tempfile
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+# 메싱(점 -> 면) 단계는 open3d가 필요한데, open3d(numpy>=2 요구)와
+# cv2(numpy<2 요구)가 같은 Python 환경에 못 들어간다. 그래서 별도 venv의
+# 파이썬을 서브프로세스로 불러서 다리를 놓는다 — 로컬 개발 환경 전용 경로라,
+# 이 venv가 없는 곳(예: 실제 배포 서버)에서는 메싱 없이 점군만으로 동작한다
+# (아래 generate_mesh가 None을 돌려주면 app.py가 그 상태로 처리한다).
+_MESH_VENV_PYTHON = Path(__file__).parent / "prototypes" / ".venv312" / "bin" / "python3"
+_MESH_SCRIPT = Path(__file__).parent / "prototypes" / "mesh_from_cloud.py"
 
 MAX_POINTS_PER_PAIR = 2000
 REPROJ_ERROR_THRESHOLD = 4.0
@@ -147,3 +156,30 @@ def _remove_outliers(cloud, keep_percentile=65.0):
     dist_from_median = np.linalg.norm(cloud - median, axis=1)
     cutoff = np.percentile(dist_from_median, keep_percentile)
     return cloud[dist_from_median <= cutoff]
+
+
+def generate_mesh(cloud, timeout=120):
+    """점군을 면(벽/바닥처럼 보이는 표면)으로 바꾼다. open3d 서브프로세스가
+    없거나 실패하면 (None, None)을 돌려준다 — 호출하는 쪽은 이 경우 점군만
+    보여주는 것으로 처리해야 한다 (메싱은 "있으면 좋은" 단계지 필수 경로가
+    아니다)."""
+    if not _MESH_VENV_PYTHON.exists():
+        return None, None
+    with tempfile.NamedTemporaryFile(suffix=".npy", delete=False) as f:
+        cloud_path = Path(f.name)
+    try:
+        np.save(cloud_path, cloud)
+        result = subprocess.run(
+            [str(_MESH_VENV_PYTHON), str(_MESH_SCRIPT), str(cloud_path)],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        if result.returncode != 0:
+            return None, None
+        data = json.loads(result.stdout)
+        if "error" in data:
+            return None, None
+        return np.array(data["vertices"]), np.array(data["faces"], dtype=int)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
+        return None, None
+    finally:
+        cloud_path.unlink(missing_ok=True)

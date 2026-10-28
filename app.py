@@ -9,7 +9,7 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, url
 from werkzeug.utils import secure_filename
 
 from models import Booth, Layout, ScanSession, SimResult, SimRun, Venue, db
-from scan_reconstruct import reconstruct
+from scan_reconstruct import generate_mesh, reconstruct
 from simulation import run_simulation
 from tiled_import import LayoutImportError, parse_layout_json
 
@@ -234,6 +234,10 @@ def create_app(database_uri=None):
         }
         if scan.status == "done" and scan.pointcloud_json:
             payload["points"] = json.loads(scan.pointcloud_json)
+            payload["has_mesh"] = bool(scan.mesh_vertices_json)
+            if scan.mesh_vertices_json:
+                payload["mesh_vertices"] = json.loads(scan.mesh_vertices_json)
+                payload["mesh_faces"] = json.loads(scan.mesh_faces_json)
         return jsonify(payload)
 
     return app
@@ -307,6 +311,14 @@ def _execute_scan(app_obj, scan_id, scan_video_dir):
             scan.point_count = len(cloud)
             scan.camera_count = camera_count
             scan.pointcloud_json = json.dumps(cloud.tolist())
+
+            # 메싱은 선택 단계 — 실패하거나 open3d venv가 없으면 점군만으로
+            # 처리한다(generate_mesh가 (None, None)을 돌려줌).
+            verts, faces = generate_mesh(cloud)
+            if verts is not None:
+                scan.mesh_vertices_json = json.dumps(verts.tolist())
+                scan.mesh_faces_json = json.dumps(faces.tolist())
+
             scan.status = "done"
             scan.finished_at = now()
             db.session.commit()
