@@ -17,10 +17,22 @@
 </div>
 
 <div class="card" id="upload-card" style="display:none">
+  <h3>방금 찍은 영상 업로드</h3>
   <label>이 스캔의 이름</label>
   <input id="scan-name" placeholder="예: 우리집 거실">
   <button id="btn-upload">업로드하고 3D 재구성 시작</button>
   <p class="muted" id="upload-status"></p>
+</div>
+
+<div class="card">
+  <h3>이미 찍어둔 영상 올리기</h3>
+  <p class="muted">휴대폰에서 이 컴퓨터로 AirDrop/카톡 등으로 옮긴 영상 파일이 있으면 바로 올리세요 — 카메라 권한 없이도 됩니다.</p>
+  <label>이 스캔의 이름</label>
+  <input id="file-scan-name" placeholder="예: 우리집 거실">
+  <label>영상 파일</label>
+  <input type="file" id="file-input" accept="video/*">
+  <button id="btn-file-upload">업로드하고 3D 재구성 시작</button>
+  <p class="muted" id="file-upload-status"></p>
 </div>
 
 <script>
@@ -66,13 +78,11 @@ document.getElementById("btn-stop").onclick = () => {
   document.getElementById("rec-indicator").textContent = "촬영 완료. 아래에서 업로드하세요.";
 };
 
-document.getElementById("btn-upload").onclick = async () => {
-  const blob = new Blob(chunks, { type: "video/webm" });
+async function uploadVideo(fileOrBlob, filename, name, statusEl) {
   const form = new FormData();
-  form.append("video", blob, "scan.webm");
-  form.append("name", document.getElementById("scan-name").value);
-
-  document.getElementById("upload-status").textContent = `업로드 중... (${(blob.size / 1024 / 1024).toFixed(1)}MB)`;
+  form.append("video", fileOrBlob, filename);
+  form.append("name", name);
+  statusEl.textContent = `업로드 중... (${(fileOrBlob.size / 1024 / 1024).toFixed(1)}MB)`;
   try {
     const res = await fetch("{{ url_for('scan_upload') }}", { method: "POST", body: form });
     const data = await res.json();
@@ -84,6 +94,20 @@ document.getElementById("btn-upload").onclick = async () => {
   } catch (e) {
     showError("업로드 실패: " + e.message);
   }
+}
+
+document.getElementById("btn-upload").onclick = () => {
+  const blob = new Blob(chunks, { type: "video/webm" });
+  uploadVideo(blob, "scan.webm", document.getElementById("scan-name").value, document.getElementById("upload-status"));
+};
+
+document.getElementById("btn-file-upload").onclick = () => {
+  const file = document.getElementById("file-input").files[0];
+  if (!file) {
+    showError("영상 파일을 선택하세요.");
+    return;
+  }
+  uploadVideo(file, file.name, document.getElementById("file-scan-name").value, document.getElementById("file-upload-status"));
 };
 </script>
 {% endblock %}
