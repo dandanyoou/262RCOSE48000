@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}관리 — 어딧{% endblock %}
+{% block content %}
+<p class="hud-label" style="margin:0 0 .4rem">MANAGE · 관리자</p>
+<h2>팝업스토어 관리</h2>
+<p class="muted">Scaniverse로 스캔한 3D 공간을 올리고, 3D 지도 위 매대·상품 핀을 관리하세요.
+일반 유저는 <a href="{{ url_for('explore') }}">발견 화면</a>에서 이 공간들을 둘러봅니다.</p>
+
+<!-- 빠른 작업 -->
+<div class="platform-grid" style="margin:1.2rem 0 1.6rem">
+  <a href="{{ url_for('scan_capture') }}" class="card hud-frame" style="text-decoration:none;color:var(--ink)">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <h3 style="margin:0 0 .3rem">＋ 공간 업로드</h3>
+    <p class="muted" style="margin:0;font-size:.85rem">Scaniverse 3D 파일을 올려 새 공간 등록</p>
+  </a>
+  <a href="{{ url_for('upload_layout') }}" class="card hud-frame" style="text-decoration:none;color:var(--ink)">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <h3 style="margin:0 0 .3rem">＋ 배치도 업로드</h3>
+    <p class="muted" style="margin:0;font-size:.85rem">배치안을 올려 혼잡 시뮬레이션 실행</p>
+  </a>
+  <a href="{{ url_for('compare') }}" class="card hud-frame" style="text-decoration:none;color:var(--ink)">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <h3 style="margin:0 0 .3rem">배치안 비교</h3>
+    <p class="muted" style="margin:0;font-size:.85rem">A/B 배치안의 혼잡도를 나란히 비교</p>
+  </a>
+</div>
+
+<div class="stat-row" style="margin:0 0 2rem">
+  <div class="stat"><div class="num">{{ venue_count }}</div><div class="label">팝업스토어</div></div>
+  <div class="stat"><div class="num">{{ total_scans }}</div><div class="label">누적 3D 스캔</div></div>
+  <div class="stat"><div class="num">{{ total_simruns }}</div><div class="label">완료된 시뮬레이션</div></div>
+</div>
+
+<h3 style="margin-bottom:.4rem">내 팝업스토어</h3>
+{% if cards|length == 0 %}
+<p class="muted">아직 없습니다. 위에서 <a href="{{ url_for('scan_capture') }}">공간을 업로드</a>해 시작하세요.</p>
+{% endif %}
+
+<div class="platform-grid">
+  {% for c in cards %}
+  <div class="card hud-frame platform-card">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem">
+      <div>
+        <h3 style="margin:0">{{ c.venue.name }}</h3>
+        <p class="hud-label" style="margin:.3rem 0 0">{{ c.venue.address or '위치 미등록' }}</p>
+      </div>
+      <span class="hud-label">스캔 {{ c.scan_count }}건</span>
+    </div>
+
+    {% if c.occupancy and c.occupancy.current is not none %}
+    <div style="display:flex;align-items:baseline;gap:.5rem;margin:.6rem 0 0">
+      <span style="font-family:var(--font-mono);font-size:1.4rem;font-weight:700;color:var(--primary);line-height:1">{{ c.occupancy.current }}</span>
+      <span class="muted" style="font-size:.8rem">명 현재 체류 (추정)</span>
+    </div>
+    {% endif %}
+
+    <div style="display:flex;gap:.6rem;margin-top:.9rem;flex-wrap:wrap">
+      {% if c.latest_scan %}
+      <a href="{{ url_for('view_scan', scan_id=c.latest_scan.id) }}"><button style="margin-top:0">3D 공간 · 매대/상품 관리</button></a>
+      {% else %}
+      <a href="{{ url_for('scan_capture') }}"><button style="margin-top:0">공간 올리기</button></a>
+      {% endif %}
+      {% if c.layout %}<a href="{{ url_for('view_layout', layout_id=c.layout.id) }}"><button style="margin-top:0;background:transparent;color:var(--ink);border:1px solid var(--line)">배치 보기</button></a>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

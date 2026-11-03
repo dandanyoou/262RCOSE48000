@@ -20,6 +20,13 @@ class User(db.Model, UserMixin):
     username = db.Column(db.String(80), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime, default=now)
+    # 관리자(팝업스토어 운영 — 업로드/상품 관리) vs 일반 유저(발견/열람). 로그인
+    # 후 홈 화면과 접근 권한이 갈린다. 기존 계정은 마이그레이션에서 admin으로.
+    role = db.Column(db.String(20), default="viewer", nullable=False)
+
+    @property
+    def is_admin(self):
+        return self.role == "admin"
 
 
 class ScanSession(db.Model):
@@ -82,6 +89,10 @@ class Venue(db.Model):
     width = db.Column(db.Float, nullable=False)
     height = db.Column(db.Float, nullable=False)
     created_at = db.Column(db.DateTime, default=now)
+    # 서울 위치 지도(일반 유저 '발견' 화면)용 좌표/주소 — 없으면 지도에 안 찍힌다.
+    lat = db.Column(db.Float, nullable=True)
+    lng = db.Column(db.Float, nullable=True)
+    address = db.Column(db.String(300), nullable=True)
 
     layouts = db.relationship("Layout", backref="venue", lazy=True)
     scans = db.relationship("ScanSession", backref="venue", lazy=True)

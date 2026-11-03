@@ -46,7 +46,8 @@ def _upload(client, **overrides):
 
 
 def test_index_loads(client):
-    resp = client.get("/")
+    # 로그인한 유저는 역할별 홈(관리자=/manage, 일반 유저=/explore)으로 302 리다이렉트된다.
+    resp = client.get("/", follow_redirects=True)
     assert resp.status_code == 200
 
 

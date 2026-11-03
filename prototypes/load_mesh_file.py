@@ -27,6 +27,7 @@ Xcode 설치/빌드 없이 "지금 당장" 진짜 LiDAR 데이터를 테스트�
 """
 
 import json
+import os
 import sys
 
 import numpy as np
@@ -65,9 +66,14 @@ def _save_texture(mesh, out_path):
 
 
 def load_mesh_file(path, texture_out_path=None):
-    mesh = o3d.io.read_triangle_mesh(path, enable_post_processing=True)
+    # open3d can hard-crash (C++ terminate: "Image has unrecognized
+    # bytes_per_channel") while decoding a texture the OBJ/MTL references.
+    # scan_reconstruct retries this script with MESH_SKIP_TEXTURE=1 so geometry
+    # still loads as a gray mesh instead of failing the whole upload.
+    skip_texture = os.environ.get("MESH_SKIP_TEXTURE") == "1"
+    mesh = o3d.io.read_triangle_mesh(path, enable_post_processing=not skip_texture)
     if len(mesh.triangles) > 0:
-        has_texture = len(mesh.textures) > 0 and mesh.has_triangle_uvs() and texture_out_path is not None
+        has_texture = (not skip_texture) and len(mesh.textures) > 0 and mesh.has_triangle_uvs() and texture_out_path is not None
         uvs = None
         if has_texture:
             try:

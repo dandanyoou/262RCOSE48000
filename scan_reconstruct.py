@@ -23,6 +23,7 @@ COLMAP 바이너리는 서브프로세스로 직접 호출하고, 중간 산출�
 """
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -236,8 +237,21 @@ def load_mesh_file(file_path: Path, texture_out_path: Path = None, timeout=150):
     args = [str(_MESH_VENV_PYTHON), str(_LOAD_FILE_SCRIPT), str(file_path)]
     if texture_out_path is not None:
         args.append(str(texture_out_path))
+
+    def _run(skip_texture):
+        env = dict(os.environ)
+        if skip_texture:
+            env["MESH_SKIP_TEXTURE"] = "1"
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
+
     try:
-        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        result = _run(skip_texture=False)
+        # open3d can hard-crash (libc++abi terminate) while decoding a texture
+        # the OBJ/MTL references — that kills the subprocess (returncode != 0,
+        # uncatchable in-process). Retry once geometry-only so a textured-but-
+        # unreadable scan still loads as a gray mesh instead of failing (400).
+        if result.returncode != 0:
+            result = _run(skip_texture=True)
     except subprocess.TimeoutExpired:
         raise ReconstructionError("파일 처리 시간이 너무 오래 걸려 중단했습니다 — 스캔 용량이 너무 클 수 있습니다.")
 

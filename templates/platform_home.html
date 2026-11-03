@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
-<h2>플랫폼 홈</h2>
-<p class="muted">등록된 모든 매장의 배치 시뮬레이션과 3D 스캔 현황입니다. "실시간"이 아니라
-실제로 저장된 가장 최근 시뮬레이션/스캔 기록 기준입니다.</p>
+<h2>팝업스토어 둘러보기</h2>
+<p class="muted">올라온 팝업스토어의 3D 공간을 열어 내부를 둘러보고, 현재 체류 인원과 혼잡 히트맵을 확인하세요.
+현재 인원은 실시간 센서가 아니라 가장 최근 시뮬레이션 기반 <strong>추정값</strong>입니다.</p>
 
 <div class="stat-row" style="margin:1.25rem 0 2rem">
   <div class="stat"><div class="num">{{ venue_count }}</div><div class="label">등록된 매장</div></div>
@@ -31,6 +31,14 @@
       <span class="hud-label">스캔 {{ c.scan_count }}건</span>
     </div>
 
+    {% if c.occupancy and c.occupancy.current is not none %}
+    <div style="display:flex;align-items:baseline;gap:.5rem;margin:.7rem 0 0">
+      <span style="font-family:var(--font-mono);font-size:1.6rem;font-weight:700;color:var(--primary);line-height:1">{{ c.occupancy.current }}</span>
+      <span class="muted" style="font-size:.82rem">명 현재 체류 <span class="mono" style="font-size:.72rem">(추정)</span></span>
+      {% if c.occupancy.pct is not none %}<span class="hud-label" style="margin-left:auto">혼잡 {{ c.occupancy.pct }}%</span>{% endif %}
+    </div>
+    {% endif %}
+
     <div class="platform-card-viewer" data-card-index="{{ loop.index0 }}" style="width:100%;height:220px;border-radius:var(--radius-md);overflow:hidden;margin:.8rem 0;background:var(--bg-elevated);display:flex;align-items:center;justify-content:center">
       {% if not c.geometry %}
       <span class="muted" style="font-size:.8rem;padding:0 1rem;text-align:center">배치 시뮬레이션이 아직 없습니다</span>
@@ -44,8 +52,9 @@
     <p class="hud-label" style="margin:.2rem 0 0">혼잡도 추이 ({{ c.trend|length }}회 시뮬레이션, 이 매장 내 상대값)</p>
     {% endif %}
 
-    <div style="display:flex;gap:.6rem;margin-top:.9rem">
-      {% if c.layout %}<a href="{{ url_for('view_layout', layout_id=c.layout.id) }}"><button style="margin-top:0">배치 보기</button></a>{% endif %}
+    <div style="display:flex;gap:.6rem;margin-top:.9rem;flex-wrap:wrap">
+      {% if c.latest_scan %}<a href="{{ url_for('view_scan', scan_id=c.latest_scan.id) }}"><button style="margin-top:0">3D 공간 보기</button></a>{% endif %}
+      {% if c.layout %}<a href="{{ url_for('view_layout', layout_id=c.layout.id) }}"><button style="margin-top:0;background:transparent;color:var(--ink);border:1px solid var(--line)">배치 보기</button></a>{% endif %}
     </div>
   </div>
   {% endfor %}

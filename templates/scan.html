@@ -1,35 +1,43 @@
 {% extends "base.html" %}
 {% block content %}
 <p class="hud-label" style="margin:0 0 .4rem">SPACE SCAN</p>
-<h2>공간 스캔</h2>
-<p class="muted">LiDAR가 있는 아이폰(12 Pro 이상)이라면 <strong>Scaniverse</strong> 같은
-무료 앱으로 공간을 스캔하고 OBJ로 내보낸 뒤, 그 파일들을 아래에 올리면 끝입니다.
-센서로 직접 잰 값이라 가장 정확하고 빠릅니다.</p>
+<h2>팝업스토어 공간 올리기</h2>
+<p class="muted" style="max-width:62ch">
+  <strong>Scaniverse</strong> 같은 무료 스캔 앱(아이폰 LiDAR)으로 공간을 스캔해 <strong>OBJ/GLB로 내보낸 뒤</strong>,
+  어느 팝업스토어인지 지정하고 그 파일을 올리면 끝입니다. 올린 3D 공간은 <strong>둘러보기</strong>에서 다른
+  사용자들이 혼잡 히트맵·현재 인원과 함께 둘러봅니다. 현장에서 직접 촬영할 필요 없습니다.
+</p>
 
-{% if venues %}
-<div class="card hud-frame" style="margin-top:1rem">
+<!-- ① 팝업스토어 지정 (필수) -->
+<div class="card hud-frame" style="margin-top:1.1rem">
   <span class="hud-corner hud-corner-tl"></span>
   <span class="hud-corner hud-corner-tr"></span>
-  <label>연결할 매장 (선택)</label>
+  <label>① 어느 팝업스토어인가요? <span style="color:var(--primary)">*필수</span></label>
   <select id="scan-venue-select">
-    <option value="">연결 안 함</option>
+    <option value="">— 팝업스토어 선택 —</option>
     {% for v in venues %}
     <option value="{{ v.id }}">{{ v.name }}</option>
     {% endfor %}
+    <option value="__new__">＋ 새 팝업스토어 만들기…</option>
   </select>
-  <p class="muted" style="margin:.3rem 0 0">매장을 연결하면 플랫폼 홈과 배치 시뮬레이션에서 이 스캔이 같은 매장 데이터로 묶여 보입니다.</p>
+  <div id="new-venue-box" style="display:none;margin-top:.9rem;padding-top:.9rem;border-top:1px solid var(--line)">
+    <label>새 팝업스토어 이름</label>
+    <input id="new-venue-name" placeholder="예: 성수 라이프스타일 팝업">
+    <button type="button" id="btn-create-venue">만들기</button>
+    <p class="muted" id="new-venue-status" style="margin:.4rem 0 0"></p>
+  </div>
 </div>
-{% endif %}
 
+<!-- ② 파일 올리기 -->
 <div class="card hud-frame" style="margin-top:1rem">
   <span class="hud-corner hud-corner-tl"></span>
   <span class="hud-corner hud-corner-tr"></span>
   <span class="hud-corner hud-corner-bl"></span>
   <span class="hud-corner hud-corner-br"></span>
-  <h3>LiDAR 스캔 파일 올리기</h3>
-  <label>이 스캔의 이름</label>
-  <input id="mesh-scan-name" placeholder="예: 전시장 A홀">
-  <label>3D 파일 — OBJ로 내보냈다면 .obj + .mtl + 텍스처 사진(.jpg)을 같이 선택하세요</label>
+  <h3 style="margin-top:0">Scaniverse 3D 파일</h3>
+  <label>② 이 공간(스캔)의 이름</label>
+  <input id="mesh-scan-name" placeholder="예: 1층 메인 홀">
+  <label>③ 3D 파일 — OBJ로 내보냈다면 .obj + .mtl + 텍스처 사진(.jpg)을 같이 선택하세요</label>
   <input type="file" id="mesh-file-input" accept=".obj,.ply,.glb,.gltf,.stl,.mtl,.jpg,.jpeg,.png" multiple>
   <p class="muted" style="margin:.3rem 0 0">같이 올리면 실제 색이 입혀진 모델로 보입니다. .obj 파일 하나만 올려도 되지만(회색 모델) .mtl·텍스처 사진을 빼면 색이 안 입혀집니다.</p>
   <button id="btn-mesh-upload">업로드하고 바로 보기</button>
@@ -38,10 +46,12 @@
 
 <div id="error-box" class="error" style="display:none;margin:1rem 0"></div>
 
-<details style="margin-top:1.5rem">
-  <summary class="muted mono" style="cursor:pointer;font-size:.8rem;letter-spacing:.04em">LIDAR 없이 일반 영상/사진으로 해보기</summary>
+<!-- 고급(실험): LiDAR 파일이 없을 때 영상으로 -->
+<details style="margin-top:2rem">
+  <summary class="muted mono" style="cursor:pointer;font-size:.8rem;letter-spacing:.04em">고급 · 영상/사진으로 스캔 (실험) — LiDAR 스캔 파일이 없을 때만</summary>
   <p class="muted" style="margin-top:.8rem">LiDAR가 없는 기기라면 아래로도 됩니다 — 다만 면이 아니라
-  점군(점 구름)까지만 나옵니다. 영상/사진은 COLMAP(Structure-from-Motion 엔진)으로 재구성됩니다.</p>
+  점군(점 구름)까지만 나옵니다. 영상/사진은 COLMAP(Structure-from-Motion 엔진)으로 재구성됩니다.
+  팝업스토어 지정은 위 ①에서 한 값을 그대로 씁니다.</p>
 
   <div class="card">
     <video id="preview" autoplay playsinline muted style="width:100%;border-radius:10px;background:#000;max-height:60vh"></video>
@@ -90,27 +100,103 @@
 <script>
 let stream, recorder, chunks = [];
 
-async function startCamera() {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" } }, // 후면 카메라 우선
-      audio: false,
-    });
-    document.getElementById("preview").srcObject = stream;
-  } catch (e) {
-    showError("카메라 접근 실패: " + e.message + " (브라우저가 카메라 권한을 허용했는지 확인하세요. https가 아니면 대부분의 브라우저가 카메라를 막습니다.)");
-  }
-}
-
-function selectedVenueId() {
-  const el = document.getElementById("scan-venue-select");
-  return el ? el.value : "";
-}
-
 function showError(msg) {
   const box = document.getElementById("error-box");
   box.textContent = msg;
   box.style.display = "block";
+}
+
+// --- 팝업스토어 선택 / 인라인 생성 ---
+const venueSelect = document.getElementById("scan-venue-select");
+const newVenueBox = document.getElementById("new-venue-box");
+
+venueSelect.addEventListener("change", () => {
+  newVenueBox.style.display = venueSelect.value === "__new__" ? "block" : "none";
+});
+
+// 실제 매장이 선택됐는지 (빈 값·"__new__" 는 아님)
+function resolvedVenueId() {
+  const v = venueSelect.value;
+  return v && v !== "__new__" ? v : "";
+}
+
+document.getElementById("btn-create-venue").onclick = async () => {
+  const name = document.getElementById("new-venue-name").value.trim();
+  const statusEl = document.getElementById("new-venue-status");
+  if (!name) { statusEl.textContent = "이름을 입력하세요."; return; }
+  statusEl.textContent = "만드는 중...";
+  try {
+    const form = new FormData();
+    form.append("name", name);
+    const res = await fetch("{{ url_for('create_venue') }}", { method: "POST", body: form });
+    const data = await res.json();
+    if (data.error) { statusEl.textContent = data.error; return; }
+    const opt = new Option(data.name, data.id, true, true);
+    venueSelect.add(opt, venueSelect.options[venueSelect.options.length - 1]); // "새로 만들기" 앞에
+    venueSelect.value = data.id;
+    newVenueBox.style.display = "none";
+    statusEl.textContent = "";
+  } catch (e) {
+    statusEl.textContent = "만들기 실패: " + e.message;
+  }
+};
+
+// --- Scaniverse 3D 파일 업로드 (메인) ---
+document.getElementById("btn-mesh-upload").onclick = async () => {
+  const venueId = resolvedVenueId();
+  if (!venueId) {
+    showError("먼저 ①에서 어느 팝업스토어인지 선택(또는 새로 만들기)하세요.");
+    return;
+  }
+  const files = document.getElementById("mesh-file-input").files;
+  const statusEl = document.getElementById("mesh-upload-status");
+  if (!files || files.length === 0) {
+    showError("3D 파일을 선택하세요.");
+    return;
+  }
+  const form = new FormData();
+  let totalMB = 0;
+  for (const f of files) { form.append("files", f, f.name); totalMB += f.size; }
+  form.append("name", document.getElementById("mesh-scan-name").value);
+  form.append("venue_id", venueId);
+  statusEl.textContent = `업로드 중... (파일 ${files.length}개, ${(totalMB / 1024 / 1024).toFixed(1)}MB)`;
+  try {
+    const res = await fetch("{{ url_for('scan_upload_file') }}", { method: "POST", body: form });
+    const data = await res.json();
+    if (data.error) { showError(data.error); statusEl.textContent = ""; return; }
+    window.location.href = data.redirect;
+  } catch (e) {
+    showError("업로드 실패: " + e.message);
+  }
+};
+
+// --- 고급(실험): 영상/사진 → COLMAP ---
+async function startCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+    document.getElementById("preview").srcObject = stream;
+  } catch (e) {
+    showError("카메라 접근 실패: " + e.message + " (https가 아니면 대부분의 브라우저가 카메라를 막습니다.)");
+  }
+}
+
+async function uploadVideo(fileOrBlob, filename, name, statusEl) {
+  const form = new FormData();
+  form.append("video", fileOrBlob, filename);
+  form.append("name", name);
+  form.append("venue_id", resolvedVenueId());
+  statusEl.textContent = `업로드 중... (${(fileOrBlob.size / 1024 / 1024).toFixed(1)}MB)`;
+  try {
+    const res = await fetch("{{ url_for('scan_upload') }}", { method: "POST", body: form });
+    const data = await res.json();
+    if (data.error) { showError(data.error); return; }
+    window.location.href = data.redirect;
+  } catch (e) {
+    showError("업로드 실패: " + e.message);
+  }
 }
 
 document.getElementById("btn-start").onclick = async () => {
@@ -120,9 +206,7 @@ document.getElementById("btn-start").onclick = async () => {
   const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9") ? "video/webm;codecs=vp9" : "video/webm";
   recorder = new MediaRecorder(stream, { mimeType });
   recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
-  recorder.onstop = () => {
-    document.getElementById("upload-card").style.display = "block";
-  };
+  recorder.onstop = () => { document.getElementById("upload-card").style.display = "block"; };
   recorder.start();
   document.getElementById("btn-start").disabled = true;
   document.getElementById("btn-stop").disabled = false;
@@ -135,25 +219,6 @@ document.getElementById("btn-stop").onclick = () => {
   document.getElementById("rec-indicator").textContent = "촬영 완료. 아래에서 업로드하세요.";
 };
 
-async function uploadVideo(fileOrBlob, filename, name, statusEl) {
-  const form = new FormData();
-  form.append("video", fileOrBlob, filename);
-  form.append("name", name);
-  form.append("venue_id", selectedVenueId());
-  statusEl.textContent = `업로드 중... (${(fileOrBlob.size / 1024 / 1024).toFixed(1)}MB)`;
-  try {
-    const res = await fetch("{{ url_for('scan_upload') }}", { method: "POST", body: form });
-    const data = await res.json();
-    if (data.error) {
-      showError(data.error);
-      return;
-    }
-    window.location.href = data.redirect;
-  } catch (e) {
-    showError("업로드 실패: " + e.message);
-  }
-}
-
 document.getElementById("btn-upload").onclick = () => {
   const blob = new Blob(chunks, { type: "video/webm" });
   uploadVideo(blob, "scan.webm", document.getElementById("scan-name").value, document.getElementById("upload-status"));
@@ -161,67 +226,24 @@ document.getElementById("btn-upload").onclick = () => {
 
 document.getElementById("btn-file-upload").onclick = () => {
   const file = document.getElementById("file-input").files[0];
-  if (!file) {
-    showError("영상 파일을 선택하세요.");
-    return;
-  }
+  if (!file) { showError("영상 파일을 선택하세요."); return; }
   uploadVideo(file, file.name, document.getElementById("file-scan-name").value, document.getElementById("file-upload-status"));
 };
 
 document.getElementById("btn-multi-upload").onclick = async () => {
   const files = document.getElementById("multi-file-input").files;
   const statusEl = document.getElementById("multi-upload-status");
-  if (!files || files.length === 0) {
-    showError("영상 또는 사진 파일을 하나 이상 선택하세요.");
-    return;
-  }
+  if (!files || files.length === 0) { showError("영상 또는 사진 파일을 하나 이상 선택하세요."); return; }
   const form = new FormData();
   let totalMB = 0;
-  for (const f of files) {
-    form.append("files", f, f.name);
-    totalMB += f.size;
-  }
+  for (const f of files) { form.append("files", f, f.name); totalMB += f.size; }
   form.append("name", document.getElementById("multi-scan-name").value);
-  form.append("venue_id", selectedVenueId());
+  form.append("venue_id", resolvedVenueId());
   statusEl.textContent = `업로드 중... (파일 ${files.length}개, ${(totalMB / 1024 / 1024).toFixed(1)}MB)`;
   try {
     const res = await fetch("{{ url_for('scan_upload_multi') }}", { method: "POST", body: form });
     const data = await res.json();
-    if (data.error) {
-      showError(data.error);
-      statusEl.textContent = "";
-      return;
-    }
-    window.location.href = data.redirect;
-  } catch (e) {
-    showError("업로드 실패: " + e.message);
-  }
-};
-
-document.getElementById("btn-mesh-upload").onclick = async () => {
-  const files = document.getElementById("mesh-file-input").files;
-  const statusEl = document.getElementById("mesh-upload-status");
-  if (!files || files.length === 0) {
-    showError("3D 파일을 선택하세요.");
-    return;
-  }
-  const form = new FormData();
-  let totalMB = 0;
-  for (const f of files) {
-    form.append("files", f, f.name);
-    totalMB += f.size;
-  }
-  form.append("name", document.getElementById("mesh-scan-name").value);
-  form.append("venue_id", selectedVenueId());
-  statusEl.textContent = `업로드 중... (파일 ${files.length}개, ${(totalMB / 1024 / 1024).toFixed(1)}MB)`;
-  try {
-    const res = await fetch("{{ url_for('scan_upload_file') }}", { method: "POST", body: form });
-    const data = await res.json();
-    if (data.error) {
-      showError(data.error);
-      statusEl.textContent = "";
-      return;
-    }
+    if (data.error) { showError(data.error); statusEl.textContent = ""; return; }
     window.location.href = data.redirect;
   } catch (e) {
     showError("업로드 실패: " + e.message);

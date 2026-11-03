@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block title %}둘러보기 — 어딧{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  /* 무료 OSM 타일을 CSS 필터로 다크맵처럼 — 어딧 다크 테마와 맞춤 */
+  #seoul-map .leaflet-tile-pane { filter: invert(1) hue-rotate(185deg) brightness(0.92) contrast(1.05) saturate(0.55); }
+  #seoul-map.leaflet-container { background: var(--bg-elevated); }
+  #seoul-map .leaflet-control-attribution { background: rgba(10,13,18,.7); color: #777; }
+  #seoul-map .leaflet-control-attribution a { color: #999; }
+</style>
+
+<p class="hud-label" style="margin:0 0 .4rem">DISCOVER · SEOUL</p>
+<h2>지금 서울, 어떤 팝업이 열렸을까?</h2>
+<p class="muted">서울 곳곳의 팝업스토어를 지도에서 찾고, 3D 공간을 미리 둘러보세요. 핀을 누르면
+현재 체류 인원과 3D 공간 보기로 이어집니다. 현재 인원은 시뮬레이션 기반 <strong>추정값</strong>입니다.</p>
+
+<input id="explore-search" placeholder="팝업스토어 이름·지역 검색 (예: 성수, 홍대, 명동)" style="margin:1.1rem 0 .6rem" autocomplete="off">
+
+<div class="card hud-frame" style="padding:0;overflow:hidden;margin:.4rem 0 1.6rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
+  <span class="hud-corner hud-corner-bl"></span>
+  <span class="hud-corner hud-corner-br"></span>
+  <div id="seoul-map" style="width:100%;height:400px;background:var(--bg-elevated)"></div>
+</div>
+
+<div class="platform-grid" id="explore-grid">
+  {% for c in cards %}
+  <div class="card hud-frame platform-card" data-name="{{ c.venue.name }}" data-addr="{{ c.venue.address or '' }}">
+    <span class="hud-corner hud-corner-tl"></span>
+    <span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span>
+    <span class="hud-corner hud-corner-br"></span>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem">
+      <div>
+        <h3 style="margin:0">{{ c.venue.name }}</h3>
+        <p class="hud-label" style="margin:.3rem 0 0">{{ c.venue.address or '위치 미등록' }}</p>
+      </div>
+      <span class="hud-label">스캔 {{ c.scan_count }}건</span>
+    </div>
+
+    {% if c.occupancy and c.occupancy.current is not none %}
+    <div style="display:flex;align-items:baseline;gap:.5rem;margin:.7rem 0 0">
+      <span style="font-family:var(--font-mono);font-size:1.6rem;font-weight:700;color:var(--primary);line-height:1">{{ c.occupancy.current }}</span>
+      <span class="muted" style="font-size:.82rem">명 현재 체류 <span class="mono" style="font-size:.72rem">(추정)</span></span>
+      {% if c.occupancy.pct is not none %}<span class="hud-label" style="margin-left:auto">혼잡 {{ c.occupancy.pct }}%</span>{% endif %}
+    </div>
+    {% endif %}
+
+    <div class="platform-card-viewer" data-card-index="{{ loop.index0 }}" style="width:100%;height:200px;border-radius:var(--radius-md);overflow:hidden;margin:.8rem 0;background:var(--bg-elevated);display:flex;align-items:center;justify-content:center">
+      {% if not c.geometry %}
+      <span class="muted" style="font-size:.8rem;padding:0 1rem;text-align:center">
+        {% if c.latest_scan %}3D 스캔 업로드됨 — 열어보기{% else %}3D 스캔·시뮬레이션 준비중{% endif %}
+      </span>
+      {% endif %}
+    </div>
+
+    <div style="display:flex;gap:.6rem;margin-top:.3rem;flex-wrap:wrap">
+      {% if c.latest_scan %}<a href="{{ url_for('view_scan', scan_id=c.latest_scan.id) }}"><button style="margin-top:0">3D 공간 보기</button></a>{% endif %}
+      {% if c.layout %}<a href="{{ url_for('view_layout', layout_id=c.layout.id) }}"><button style="margin-top:0;background:transparent;color:var(--ink);border:1px solid var(--line)">배치 보기</button></a>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+<p class="muted" id="explore-empty" style="display:none;margin-top:1rem">검색 결과가 없습니다.</p>
+
+<script>
+window.__exploreMapPoints = {{ map_points | tojson }};
+window.__platformCards = [
+  {% for c in cards %}{ geometry: {{ c.geometry | tojson }}, heatmap: {{ c.heatmap | tojson }} }{% if not loop.last %},{% endif %}
+  {% endfor %}
+];
+</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function () {
+  // --- 서울 위치 지도 (Leaflet + CARTO dark 타일, 무료·키 없음) ---
+  const pts = window.__exploreMapPoints || [];
+  const map = L.map('seoul-map', { scrollWheelZoom: false, attributionControl: true }).setView([37.5519, 126.9918], 11);
+  // 무료·키 불필요 OSM 타일 (CARTO dark는 이제 API 키 필요) + 위 CSS 다크 필터
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap', subdomains: 'abc', maxZoom: 19,
+  }).addTo(map);
+
+  const markers = [];
+  pts.forEach((p) => {
+    if (p.lat == null || p.lng == null) return;
+    const m = L.circleMarker([p.lat, p.lng], {
+      radius: 9, color: '#E8562A', weight: 2, fillColor: '#E8562A', fillOpacity: 0.85,
+    }).addTo(map);
+    const occ = p.occupancy != null ? `지금 <b style="color:#E8562A">${p.occupancy}명</b> 체류 (추정)` : '인원 정보 준비중';
+    const link = p.scan_id
+      ? `<a href="/scan/${p.scan_id}" style="color:#E8562A;font-weight:600">3D 공간 보기 →</a>`
+      : '<span style="color:#888">3D 스캔 준비중</span>';
+    m.bindPopup(`<div style="min-width:160px"><b>${p.name}</b><br><span style="color:#666">${p.address || ''}</span><br>${occ}<br>${link}</div>`);
+    m.on('mouseover', function () { this.openPopup(); });
+    markers.push({ marker: m, name: (p.name + ' ' + (p.address || '')).toLowerCase() });
+  });
+  if (markers.length) {
+    const grp = L.featureGroup(markers.map((x) => x.marker));
+    map.fitBounds(grp.getBounds().pad(0.25));
+  }
+
+  // --- 검색: 카드 + 지도 핀 동시 필터 ---
+  const search = document.getElementById('explore-search');
+  const empty = document.getElementById('explore-empty');
+  search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    let visible = 0;
+    document.querySelectorAll('#explore-grid .platform-card').forEach((card) => {
+      const hay = (card.dataset.name + ' ' + card.dataset.addr).toLowerCase();
+      const show = !q || hay.includes(q);
+      card.style.display = show ? '' : 'none';
+      if (show) visible++;
+    });
+    markers.forEach((x) => {
+      const show = !q || x.name.includes(q);
+      if (show) x.marker.addTo(map); else map.removeLayer(x.marker);
+    });
+    empty.style.display = visible === 0 ? 'block' : 'none';
+  });
+})();
+</script>
+<script type="module">
+import { render3DVenue } from "{{ url_for('static', filename='heatmap3d.js') }}";
+document.querySelectorAll(".platform-card-viewer").forEach((el) => {
+  const idx = parseInt(el.dataset.cardIndex, 10);
+  const c = window.__platformCards[idx];
+  if (!c || !c.geometry || !c.heatmap) return;
+  el.innerHTML = "";
+  render3DVenue(el, c.geometry, c.heatmap, { height: 200 });
+});
+</script>
+{% endblock %}

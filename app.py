@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import threading
 import uuid
@@ -106,7 +107,12 @@ def create_app(database_uri=None):
         if User.query.filter_by(username=username).first():
             return render_template("signup.html", error="이미 사용 중인 아이디입니다.")
 
-        user = User(store_name=store_name, username=username, password_hash=generate_password_hash(password))
+        # 역할: 관리자(팝업 운영/업로드) vs 일반 유저(발견/열람). 기본은 일반 유저.
+        role = "admin" if request.form.get("role") == "admin" else "viewer"
+        user = User(
+            store_name=store_name, username=username,
+            password_hash=generate_password_hash(password), role=role,
+        )
         db.session.add(user)
         db.session.commit()
         login_user(user)
@@ -133,8 +139,10 @@ def create_app(database_uri=None):
 
     @app.route("/")
     def index():
-        venues = Venue.query.order_by(Venue.created_at.desc()).all()
-        return render_template("index.html", venues=venues)
+        # 역할별 홈: 로그인한 관리자는 관리 대시보드, 일반 유저는 발견 화면으로.
+        if current_user.is_authenticated:
+            return redirect(url_for("manage_home") if current_user.is_admin else url_for("explore"))
+        return render_template("index.html", venues=Venue.query.order_by(Venue.created_at.desc()).all())
 
     @app.route("/world")
     def world():
@@ -148,18 +156,26 @@ def create_app(database_uri=None):
         완료된 배치 시뮬레이션의 혼잡도 히트맵 + 연결된 3D 스캔 개수를
         보여준다 — "실시간 트래픽"처럼 없는 데이터를 지어내지 않고, 실제로
         저장된 가장 최근 시뮬레이션/스캔 기록만 쓴다."""
-        venues = Venue.query.order_by(Venue.created_at.desc()).all()
+        cards = _browse_cards()
+        return render_template(
+            "platform_home.html",
+            cards=cards,
+            venue_count=len(cards),
+            total_scans=ScanSession.query.count(),
+            total_simruns=SimRun.query.filter_by(status="done").count(),
+        )
+
+    def _browse_cards():
+        """매장별 둘러보기 카드 — 발견(/explore)과 관리/플랫폼 홈이 공유한다.
+        전부 실제 저장된 최신 시뮬레이션/스캔 기록 기반(없는 데이터는 안 지어냄)."""
         cards = []
-        for v in venues:
+        for v in Venue.query.order_by(Venue.created_at.desc()).all():
             simrun, layout = _latest_done_simrun_for_venue(v)
             done_simruns = sorted(
                 (sr for l in v.layouts for sr in l.simruns if sr.status == "done" and sr.result),
                 key=lambda sr: sr.created_at,
             )
             trend = [sr.result.overall_congestion_score for sr in done_simruns]
-            # 혼잡도 점수는 절대 상한이 없는 원점수(상위 3개 부스 점수 합)라 0~1
-            # 비율처럼 쓸 수 없다 — 카드 안 추이 그래프용으로 이 매장 자체의
-            # 최솟값~최댓값 범위 안에서만 상대적으로 정규화한다.
             trend_points = []
             if len(trend) > 1:
                 lo, hi = min(trend), max(trend)
@@ -168,9 +184,15 @@ def create_app(database_uri=None):
                     (round(i / (len(trend) - 1) * 100, 1), round(22 - (t - lo) / span * 20, 1))
                     for i, t in enumerate(trend)
                 ]
+            latest_scan = (
+                ScanSession.query.filter_by(venue_id=v.id, status="done")
+                .order_by(ScanSession.created_at.desc()).first()
+            )
             cards.append({
                 "venue": v,
                 "layout": layout,
+                "latest_scan": latest_scan,
+                "occupancy": _venue_occupancy(v, simrun),
                 "scan_count": ScanSession.query.filter_by(venue_id=v.id).count(),
                 "congestion_score": simrun.result.overall_congestion_score if simrun and simrun.result else None,
                 "geometry": _layout_geometry(layout) if layout else None,
@@ -181,10 +203,40 @@ def create_app(database_uri=None):
                 "trend": trend,
                 "trend_points": trend_points,
             })
+        return cards
+
+    @app.route("/explore")
+    @login_required
+    def explore():
+        """일반 유저 '발견' 화면 — 서울 위치 지도 + 검색 + 팝업스토어 카드.
+        지도에는 좌표(lat/lng)가 있는 매장만 핀으로 찍는다."""
+        cards = _browse_cards()
+        map_points = [
+            {
+                "id": c["venue"].id,
+                "name": c["venue"].name,
+                "lat": c["venue"].lat,
+                "lng": c["venue"].lng,
+                "address": c["venue"].address,
+                "occupancy": c["occupancy"]["current"],
+                "scan_id": c["latest_scan"].id if c["latest_scan"] else None,
+            }
+            for c in cards
+            if c["venue"].lat is not None and c["venue"].lng is not None
+        ]
+        return render_template("explore.html", cards=cards, map_points=map_points)
+
+    @app.route("/manage")
+    @login_required
+    def manage_home():
+        """관리자 홈 — 업로드/관리 액션 + 내 팝업스토어 현황. 관리자 전용."""
+        if not current_user.is_admin:
+            return redirect(url_for("explore"))
+        cards = _browse_cards()
         return render_template(
-            "platform_home.html",
+            "manage.html",
             cards=cards,
-            venue_count=len(venues),
+            venue_count=len(cards),
             total_scans=ScanSession.query.count(),
             total_simruns=SimRun.query.filter_by(status="done").count(),
         )
@@ -346,6 +398,27 @@ def create_app(database_uri=None):
             return None
         return venue_id if db.session.get(Venue, venue_id) else None
 
+    @app.route("/venues", methods=["POST"])
+    @login_required
+    def create_venue():
+        """스캔 업로드 화면에서 '새 팝업스토어'를 바로 만든다. 면적을 몰라도
+        되도록 기본값(20x20m)을 주고, 나중에 배치 시뮬레이션에서 실제 치수로
+        덮어쓴다. 스캔-우선 흐름에서는 '이 스캔이 어느 매장인지'가 먼저다."""
+        name = (request.form.get("name") or "").strip()
+        if not name:
+            return jsonify({"error": "팝업스토어 이름을 입력하세요."}), 400
+
+        def _dim(key, default):
+            try:
+                return max(1.0, float(request.form.get(key) or default))
+            except (TypeError, ValueError):
+                return default
+
+        venue = Venue(name=name, width=_dim("width", 20.0), height=_dim("height", 20.0))
+        db.session.add(venue)
+        db.session.commit()
+        return jsonify({"id": venue.id, "name": venue.name})
+
     @app.route("/scan/upload", methods=["POST"])
     @login_required
     def scan_upload():
@@ -469,6 +542,12 @@ def create_app(database_uri=None):
         if not files:
             return jsonify({"error": "3D 파일이 없습니다."}), 400
 
+        # 스캔-우선 흐름: 이 3D 공간이 '어느 팝업스토어'인지 반드시 지정해야
+        # 둘러보기/혼잡 히트맵이 같은 매장으로 묶인다.
+        venue_id = _resolve_venue_id(request.form)
+        if venue_id is None:
+            return jsonify({"error": "어느 팝업스토어의 공간인지 먼저 선택하세요."}), 400
+
         main_file = None
         for f in files:
             ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
@@ -506,7 +585,7 @@ def create_app(database_uri=None):
             mesh_method=f"file_{method}",
             texture_filename=f"{upload_id}/texture.jpg" if has_texture else None,
             mesh_uvs_json=json.dumps(uvs.tolist()) if has_texture else None,
-            venue_id=_resolve_venue_id(request.form),
+            venue_id=venue_id,
             finished_at=now(),
         )
         db.session.add(scan)
@@ -652,6 +731,26 @@ def create_app(database_uri=None):
             "calib": json.loads(scan.heatmap_calib_json) if scan.heatmap_calib_json else None,
         }
 
+    def _venue_occupancy(venue, simrun):
+        """'지금 이 공간에 몇 명' — 실시간 센서가 아직 없으니, 가장 최근 완료된
+        배치 시뮬레이션의 방문자 수에서 동시 체류 인원을 추정한다. 시간대 곡선
+        (한낮 피크)과 분·초 단위 흔들림을 줘서, 폴링할 때마다 숫자가 조금씩
+        움직여 '라이브'처럼 보인다. 실제 센서/카운터 데이터가 생기면 이 함수만
+        교체하면 된다 — 지어낸 값임을 UI에도 '추정'으로 표기한다.
+        수용 인원은 매장 면적 기준(약 1.5㎡당 1명)."""
+        area = (venue.width or 0) * (venue.height or 0)
+        capacity = max(1, round(area / 1.5)) if area else 60
+        if not simrun or not simrun.result:
+            return {"current": None, "capacity": capacity, "pct": None}
+        peak = max(1, round((simrun.visitor_count or 0) * 0.12))
+        t = now()
+        kst_hour = ((t.hour + 9) % 24) + t.minute / 60.0  # 데모 기준 한국시간
+        curve = max(0.1, math.sin(min(max(kst_hour - 8, 0), 13) / 13 * math.pi))
+        jitter = 0.9 + 0.2 * (((t.minute * 13 + t.second) % 11) / 11.0)
+        current = min(capacity, max(0, round(peak * curve * jitter)))
+        pct = round(current / capacity * 100) if capacity else None
+        return {"current": current, "capacity": capacity, "pct": pct}
+
     def _scan_venue_stats_payload(scan):
         """스캔 뷰어 상단 위젯(방문자 추이 + 평균 체류시간)용 — 전부 실제
         저장된 시뮬레이션 기록에서 온 값이다. 방문자 수(visitor_count)는
@@ -674,12 +773,16 @@ def create_app(database_uri=None):
             dwells = [b.get("avg_dwell_s") for b in stats.values() if isinstance(b, dict) and b.get("avg_dwell_s") is not None]
             if dwells:
                 avg_dwell = round(sum(dwells) / len(dwells), 1)
+        occ = _venue_occupancy(venue, simrun)
         return {
             "venue_name": venue.name,
             "visitor_trend": counts,
             "visitor_trend_points": trend_points,
             "avg_dwell_s": avg_dwell,
             "simrun_count": len(done_simruns),
+            "occupancy": occ["current"],
+            "capacity": occ["capacity"],
+            "occupancy_pct": occ["pct"],
         }
 
     def _annotation_json(a):

@@ -470,7 +470,17 @@ function closeProductPopup() {
 function renderVenueTrendWidget(stats) {
   const widget = document.getElementById("venue-trend-widget");
   if (!widget || !stats) return;
-  document.getElementById("venue-trend-name").textContent = `${stats.venue_name} · 방문자 추이`;
+  document.getElementById("venue-trend-name").textContent = stats.venue_name;
+  // 현재 체류 인원(추정) — 폴링할 때마다 조금씩 움직여 라이브처럼 보인다.
+  const occBox = document.getElementById("venue-occupancy");
+  if (stats.occupancy != null) {
+    document.getElementById("venue-occupancy-num").textContent = stats.occupancy;
+    document.getElementById("venue-occupancy-pct").textContent =
+      stats.occupancy_pct != null ? `혼잡 ${stats.occupancy_pct}%` : "";
+    occBox.style.display = "flex";
+  } else {
+    occBox.style.display = "none";
+  }
   const poly = document.getElementById("venue-trend-polyline");
   poly.setAttribute("points", stats.visitor_trend_points.map((p) => p.join(",")).join(" "));
   const dwellEl = document.getElementById("venue-trend-dwell");
@@ -644,6 +654,11 @@ async function poll() {
 
         <div id="venue-trend-widget" style="display:none;position:absolute;top:.8rem;left:.8rem;z-index:5;pointer-events:none;background:var(--surface);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:var(--radius-md);padding:.7rem .9rem;min-width:150px">
           <p class="hud-label" id="venue-trend-name" style="margin:0 0 .4rem"></p>
+          <div id="venue-occupancy" style="display:none;align-items:baseline;gap:.35rem;margin:0 0 .5rem">
+            <span id="venue-occupancy-num" style="font-family:var(--font-mono);font-size:1.7rem;font-weight:700;color:var(--primary);line-height:1">—</span>
+            <span class="muted" style="font-size:.72rem">명 현재 체류 <span class="mono" style="font-size:.62rem">(추정)</span></span>
+            <span class="hud-label" id="venue-occupancy-pct" style="margin-left:auto"></span>
+          </div>
           <svg id="venue-trend-svg" viewBox="0 0 100 24" style="width:100%;height:22px;display:block" preserveAspectRatio="none">
             <polyline id="venue-trend-polyline" fill="none" stroke="var(--primary)" stroke-width="2" points="" />
           </svg>
