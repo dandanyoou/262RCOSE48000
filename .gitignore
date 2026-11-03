@@ -10,3 +10,6 @@ static/uploads/
 instance/scan_videos/
 .claude/
 .pytest_cache/
+
+# 비밀값이 든 로컬 환경 파일
+.env
