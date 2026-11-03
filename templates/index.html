@@ -1,20 +1,32 @@
 {% extends "base.html" %}
 {% block content %}
+<p class="hud-label" style="margin:0 0 .4rem">EVENT VENUES</p>
 <h2>행사장 / 배치안</h2>
 {% if not venues %}
   <p class="muted">아직 업로드된 배치도가 없습니다. <a href="{{ url_for('upload_layout') }}">배치도 업로드</a>로 시작하세요.</p>
 {% endif %}
 {% for venue in venues %}
-  <div class="card">
-    <h3>{{ venue.name }} <span class="muted">({{ venue.width }}m × {{ venue.height }}m)</span></h3>
+  <div class="card hud-frame" style="margin-bottom:1.25rem">
+    <span class="hud-corner hud-corner-tl"></span>
+    <span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span>
+    <span class="hud-corner hud-corner-br"></span>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:.6rem;margin-bottom:.8rem">
+      <h3 style="margin:0">{{ venue.name }}</h3>
+      <span class="hud-label">{{ venue.width }}m × {{ venue.height }}m</span>
+    </div>
+    <div class="stat-row" style="margin-bottom:1rem">
+      <div class="stat"><div class="num">{{ venue.layouts|length }}</div><div class="label">배치안</div></div>
+      <div class="stat"><div class="num">{{ venue.layouts|map(attribute='booths')|map('length')|sum }}</div><div class="label">부스 합계</div></div>
+    </div>
     <table>
       <tr><th>배치안</th><th>부스 수</th><th>생성일</th><th></th></tr>
       {% for layout in venue.layouts %}
       <tr>
         <td>{{ layout.name }}</td>
-        <td>{{ layout.booths|length }}</td>
-        <td>{{ layout.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
-        <td><a href="{{ url_for('view_layout', layout_id=layout.id) }}">보기</a></td>
+        <td class="mono">{{ layout.booths|length }}</td>
+        <td class="mono">{{ layout.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td><a href="{{ url_for('view_layout', layout_id=layout.id) }}">보기 →</a></td>
       </tr>
       {% endfor %}
     </table>

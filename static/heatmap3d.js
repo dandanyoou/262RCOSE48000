@@ -26,7 +26,7 @@ function loadImage(url) {
 // bgImage가 있으면(실제 평면도 업로드) 그걸 바닥에 깔고 혼잡도는 옅게 겹친다 —
 // 실제 장소처럼 보이는 게 우선이고 혼잡도는 보조 정보가 된다. 없으면 기존처럼
 // 혼잡도 색이 바닥 전체를 채운다(추상적이지만 그래도 혼잡 구간은 바로 보임).
-function buildFloorTexture(venueWidth, venueHeight, heatmap, maxDensity, bgImage) {
+export function buildFloorTexture(venueWidth, venueHeight, heatmap, maxDensity, bgImage) {
   const px = 8; // 1 world unit = 8 texture px (실사진 깔 때 더 선명하게)
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(2, Math.round(venueWidth * px));
@@ -36,7 +36,7 @@ function buildFloorTexture(venueWidth, venueHeight, heatmap, maxDensity, bgImage
   if (bgImage) {
     ctx.drawImage(bgImage, 0, 0, canvas.width, canvas.height);
   } else {
-    ctx.fillStyle = "#f5f5f4";
+    ctx.fillStyle = "#1a1f29";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
 
@@ -85,7 +85,7 @@ export async function render3DVenue(container, geometry, heatmap, opts) {
   }
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color("#eef2f7");
+  scene.background = new THREE.Color("#11151c");
 
   const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 500);
   const diag = Math.sqrt(vw * vw + vh * vh);

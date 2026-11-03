@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>플랫폼 홈</h2>
+<p class="muted">등록된 모든 매장의 배치 시뮬레이션과 3D 스캔 현황입니다. "실시간"이 아니라
+실제로 저장된 가장 최근 시뮬레이션/스캔 기록 기준입니다.</p>
+
+<div class="stat-row" style="margin:1.25rem 0 2rem">
+  <div class="stat"><div class="num">{{ venue_count }}</div><div class="label">등록된 매장</div></div>
+  <div class="stat"><div class="num">{{ total_scans }}</div><div class="label">누적 3D 스캔</div></div>
+  <div class="stat"><div class="num">{{ total_simruns }}</div><div class="label">완료된 시뮬레이션</div></div>
+</div>
+
+{% if cards|length == 0 %}
+<p class="muted">아직 등록된 매장이 없습니다. <a href="{{ url_for('upload_layout') }}">배치도를 업로드</a>해서 시작하세요.</p>
+{% endif %}
+
+<div class="platform-grid">
+  {% for c in cards %}
+  <div class="card hud-frame platform-card">
+    <span class="hud-corner hud-corner-tl"></span>
+    <span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span>
+    <span class="hud-corner hud-corner-br"></span>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem">
+      <div>
+        <h3 style="margin:0">{{ c.venue.name }}</h3>
+        <p class="hud-label" style="margin:.3rem 0 0">
+          {% if c.congestion_score is not none %}최근 혼잡도 점수 {{ c.congestion_score }}{% else %}시뮬레이션 없음{% endif %}
+        </p>
+      </div>
+      <span class="hud-label">스캔 {{ c.scan_count }}건</span>
+    </div>
+
+    <div class="platform-card-viewer" data-card-index="{{ loop.index0 }}" style="width:100%;height:220px;border-radius:var(--radius-md);overflow:hidden;margin:.8rem 0;background:var(--bg-elevated);display:flex;align-items:center;justify-content:center">
+      {% if not c.geometry %}
+      <span class="muted" style="font-size:.8rem;padding:0 1rem;text-align:center">배치 시뮬레이션이 아직 없습니다</span>
+      {% endif %}
+    </div>
+
+    {% if c.trend_points %}
+    <svg viewBox="0 0 100 24" style="width:100%;height:24px;display:block" preserveAspectRatio="none">
+      <polyline fill="none" stroke="var(--primary)" stroke-width="2" points="{% for p in c.trend_points %}{{ p[0] }},{{ p[1] }}{% if not loop.last %} {% endif %}{% endfor %}" />
+    </svg>
+    <p class="hud-label" style="margin:.2rem 0 0">혼잡도 추이 ({{ c.trend|length }}회 시뮬레이션, 이 매장 내 상대값)</p>
+    {% endif %}
+
+    <div style="display:flex;gap:.6rem;margin-top:.9rem">
+      {% if c.layout %}<a href="{{ url_for('view_layout', layout_id=c.layout.id) }}"><button style="margin-top:0">배치 보기</button></a>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<script>
+window.__platformCards = [
+  {% for c in cards %}{ geometry: {{ c.geometry | tojson }}, heatmap: {{ c.heatmap | tojson }} }{% if not loop.last %},{% endif %}
+  {% endfor %}
+];
+</script>
+<script type="module">
+import { render3DVenue } from "{{ url_for('static', filename='heatmap3d.js') }}";
+document.querySelectorAll(".platform-card-viewer").forEach((el) => {
+  const idx = parseInt(el.dataset.cardIndex, 10);
+  const c = window.__platformCards[idx];
+  if (!c.geometry || !c.heatmap) return;
+  el.innerHTML = "";
+  render3DVenue(el, c.geometry, c.heatmap, { height: 220 });
+});
+</script>
+{% endblock %}

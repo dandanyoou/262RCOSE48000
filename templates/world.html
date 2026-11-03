@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>어딧 — 팝업을 지도로 연다</title>
+<meta name="description" content="어딧(Eodit) — 한국 팝업스토어를 3D 공간지도로. 혼잡 히트맵과 물방울 상품 핀으로 지도 안에서 쇼핑하는 스크롤 월드.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@500,700,800&f[]=general-sans@400,500,600&display=swap">
+<style>
+  :root{
+    --canvas:#0D0D0B; --surface-dark:#181815;
+    --primary:#E8562A; --accent:#B8431D;
+    --ink:#E8E6E1; --muted:#8B847D;
+    --glow:rgba(232,86,42,.35);
+    --display:"Cabinet Grotesk",system-ui,sans-serif;
+    --body:"General Sans",system-ui,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:auto}
+  body{
+    background:var(--canvas); color:var(--ink);
+    font-family:var(--body); -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+  }
+
+  /* ---- fixed stage: the "camera" ---- */
+  #stage{position:fixed; inset:0; height:100svh; overflow:hidden; z-index:1; background:var(--canvas)}
+  .layer{
+    position:absolute; inset:0; opacity:0; will-change:transform,opacity;
+    background-size:cover; background-position:center; background-repeat:no-repeat;
+    transform:scale(1.06);
+  }
+  .layer video.clip{
+    position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
+    opacity:0; will-change:opacity;
+  }
+  .layer::after{
+    content:""; position:absolute; inset:0; z-index:1;
+    background:
+      linear-gradient(90deg, rgba(13,13,11,.72) 0%, rgba(13,13,11,.28) 42%, rgba(13,13,11,0) 70%),
+      linear-gradient(0deg, rgba(13,13,11,.80) 0%, rgba(13,13,11,.10) 34%, rgba(13,13,11,0) 60%);
+  }
+
+  /* ---- copy blocks ---- */
+  .copy{
+    position:absolute; left:clamp(22px,6vw,110px); bottom:clamp(64px,13vh,150px);
+    max-width:min(560px,78vw); opacity:0; will-change:transform,opacity;
+    transform:translateY(26px);
+  }
+  .eyebrow{
+    font-family:var(--mono); font-size:12px; font-weight:600; letter-spacing:.22em;
+    text-transform:uppercase; color:var(--primary); margin-bottom:18px;
+    display:flex; align-items:center; gap:10px;
+  }
+  .eyebrow::before{content:""; width:26px; height:1px; background:var(--primary); display:inline-block}
+  .copy h2{
+    font-family:var(--display); font-weight:800;
+    font-size:clamp(2rem,2.1rem + 2.4vw,4rem); line-height:1.04;
+    letter-spacing:-.02em; text-shadow:0 2px 30px rgba(0,0,0,.6);
+  }
+  .copy p{
+    margin-top:18px; font-size:clamp(1rem,.96rem + .3vw,1.18rem); line-height:1.58;
+    color:#CFC9C2; max-width:42ch; text-shadow:0 1px 14px rgba(0,0,0,.5);
+  }
+  .tags{display:flex; flex-wrap:wrap; gap:8px; margin-top:22px}
+  .tags span{
+    font-family:var(--mono); font-size:11px; letter-spacing:.04em; color:var(--ink);
+    padding:6px 11px; border:1px solid rgba(232,86,42,.4); border-radius:999px;
+    background:rgba(232,86,42,.08); backdrop-filter:blur(4px);
+  }
+  .cta{
+    display:inline-flex; align-items:center; gap:10px; margin-top:28px;
+    font-family:var(--body); font-weight:600; font-size:1rem; color:#fff; cursor:pointer;
+    background:var(--primary); border:none; border-radius:4px; padding:15px 26px;
+    box-shadow:0 10px 40px var(--glow); transition:background .18s,transform .18s; text-decoration:none;
+  }
+  .cta:hover{background:var(--accent); transform:translateY(-2px)}
+
+  /* ---- chrome ---- */
+  #topbar{
+    position:fixed; z-index:6; top:0; left:0; right:0; height:64px;
+    display:flex; align-items:center; justify-content:space-between;
+    padding:0 clamp(22px,6vw,110px);
+    background:linear-gradient(180deg,rgba(13,13,11,.75),rgba(13,13,11,0));
+  }
+  .brand{display:flex; align-items:center; gap:11px; font-family:var(--display); font-weight:800; font-size:20px; letter-spacing:-.01em; color:var(--ink); text-decoration:none}
+  .brand .mark{
+    width:22px; height:22px; border-radius:5px; position:relative;
+    background:conic-gradient(from 210deg,var(--primary),#ff8a5c,var(--accent),var(--primary));
+    box-shadow:0 0 16px var(--glow);
+  }
+  .brand .mark::after{content:""; position:absolute; inset:5px; border-radius:2px; background:var(--canvas)}
+  .brand small{font-family:var(--mono); font-weight:500; font-size:11px; letter-spacing:.18em; color:var(--muted); margin-left:2px}
+  #topbar .back{font-family:var(--mono); font-size:11px; letter-spacing:.1em; color:var(--muted); text-decoration:none; text-transform:uppercase}
+  #topbar .back:hover{color:var(--primary)}
+
+  #progress{position:fixed; z-index:6; top:0; left:0; height:2px; width:0; background:var(--primary); box-shadow:0 0 12px var(--glow)}
+
+  #rail{
+    position:fixed; z-index:6; right:clamp(16px,3vw,40px); top:50%; transform:translateY(-50%);
+    display:flex; flex-direction:column; gap:16px; align-items:flex-end;
+  }
+  #rail button{
+    display:flex; align-items:center; gap:10px; background:none; border:none; cursor:pointer;
+    color:var(--muted); font-family:var(--mono); font-size:10.5px; letter-spacing:.08em;
+    padding:0; opacity:.55; transition:opacity .2s,color .2s;
+  }
+  #rail button .label{opacity:0; transform:translateX(6px); transition:opacity .2s,transform .2s; white-space:nowrap}
+  #rail button .dot{width:8px; height:8px; border-radius:50%; border:1px solid var(--muted); transition:all .2s}
+  #rail button:hover{opacity:1; color:var(--ink)}
+  #rail button:hover .label{opacity:1; transform:translateX(0)}
+  #rail button.active{opacity:1; color:var(--primary)}
+  #rail button.active .dot{background:var(--primary); border-color:var(--primary); box-shadow:0 0 10px var(--glow)}
+  #rail button.active .label{opacity:1; transform:translateX(0)}
+
+  #hint{
+    position:fixed; z-index:6; bottom:20px; left:50%; transform:translateX(-50%);
+    font-family:var(--mono); font-size:11px; letter-spacing:.14em; color:var(--muted);
+    display:flex; flex-direction:column; align-items:center; gap:7px; transition:opacity .4s;
+  }
+  #hint .wheel{width:20px; height:32px; border:1.5px solid var(--muted); border-radius:12px; position:relative}
+  #hint .wheel::after{content:""; position:absolute; left:50%; top:6px; width:3px; height:6px; border-radius:2px; background:var(--muted); transform:translateX(-50%); animation:drop 1.5s infinite}
+  @keyframes drop{0%{opacity:0;top:6px}30%{opacity:1}70%{opacity:1}100%{opacity:0;top:16px}}
+
+  #track{position:relative; z-index:0}
+  .seg{height:100svh}
+
+  @media (max-width:720px){
+    .copy{left:20px; right:20px; bottom:92px; max-width:none}
+    #rail{display:none}
+    .layer::after{background:
+      linear-gradient(0deg, rgba(13,13,11,.86) 0%, rgba(13,13,11,.2) 40%, rgba(13,13,11,0) 66%);}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .layer{transform:none !important}
+  }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <a class="brand" href="{{ url_for('index') }}"><span class="mark"></span>어딧<small>EODIT</small></a>
+  <a class="back" href="{{ url_for('index') }}">← 대시보드</a>
+</div>
+<div id="progress"></div>
+
+<div id="stage" aria-hidden="true"></div>
+
+<nav id="rail"></nav>
+
+<div id="hint"><span>SCROLL</span><span class="wheel"></span></div>
+
+<main id="track"></main>
+
+<script>
+(() => {
+  const ASSET = "{{ url_for('static', filename='world') }}/";   // -> /static/world/
+  const SCENES = [
+    { img:ASSET+"1.jpg", clip:ASSET+"vid/scene1.mp4", nav:"월드", eyebrow:"Spatial Analytics · 어딧",
+      h:"팝업을 지도로 연다.",
+      p:"흩어진 팝업스토어가 하나의 살아있는 3D 세계로. 어느 매장이 지금 뜨거운지, 공간이 먼저 말해준다.",
+      tags:["3D 공간지도","실시간 혼잡","매대 탐색"] },
+    { img:ASSET+"4.jpg", clip:ASSET+"vid/scene2.mp4", nav:"매장", eyebrow:"3D Model",
+      h:"매장 속으로, 쏙.",
+      p:"스크롤 한 번에 카메라가 미니어처 매장 안으로 내려앉는다. 매대, 동선, 사람 — 공간을 그대로 걸어본다.",
+      tags:["틸트시프트 미니어처","매대 단위"] },
+    { img:ASSET+"2.jpg", clip:ASSET+"vid/scene3.mp4", nav:"혼잡", eyebrow:"Live Traffic",
+      h:"사람이 몰린 곳, 바닥이 빛난다.",
+      p:"빨갛게 끓는 곳이 지금 가장 붐비는 매대. “아, 다들 저거 보러 갔구나” — 몰리고 싶으면 몰리고, 피하고 싶으면 흩어진다.",
+      tags:["혼잡 히트맵","방문자 흐름"] },
+    { img:ASSET+"3.jpg", clip:ASSET+"vid/scene4.mp4", nav:"상품", eyebrow:"Digital Badges",
+      h:"매대를 누르면, 상품이 물방울로 뜬다.",
+      p:"진열된 품목이 물방울 핀으로 정렬되고 관련 상품까지 이어진다. “여기 이 상품 있네 — 가야겠다.” 지도 안에서 바로 쇼핑.",
+      tags:["물방울 상품 핀","관련 상품 매칭"] },
+    { img:ASSET+"5.jpg", clip:ASSET+"vid/scene5.mp4", nav:"비교", eyebrow:"A/B Layout",
+      h:"배치를 바꾸면, 숫자가 답한다.",
+      p:"체류시간·혼잡·통로 침투율을 두 배치안으로 나란히. 어느 쪽이 더 잘 흐르는지, 신뢰도까지 붙여서.",
+      tags:["체류시간","혼잡도","신뢰도"] },
+    { img:ASSET+"7.jpg", clip:ASSET+"vid/scene6.mp4", nav:"시작", eyebrow:"어딧 (Eodit)",
+      h:"지금, 당신의 공간을 열어보세요.",
+      p:"폰 영상으로 스캔하고, 혼잡을 읽고, 고객사 앞에서 그대로 띄운다.",
+      tags:[], cta:"매니저 패널 들어가기 →", ctaHref:"{{ url_for('login') }}" },
+  ];
+  const N = SCENES.length;
+  const stage = document.getElementById('stage');
+  const rail  = document.getElementById('rail');
+  const track = document.getElementById('track');
+  const prog  = document.getElementById('progress');
+  const hint  = document.getElementById('hint');
+
+  const layers = [], vids = [], copies = [], dots = [];
+  const clip = SCENES.map(() => ({ready:false, dur:0, seeking:false, want:-1}));
+
+  SCENES.forEach((s,i) => {
+    const L = document.createElement('div');
+    L.className = 'layer'; L.style.backgroundImage = `url(${s.img})`;
+    const V = document.createElement('video');
+    V.className = 'clip'; V.muted = true; V.defaultMuted = true; V.playsInline = true;
+    V.setAttribute('playsinline',''); V.setAttribute('muted',''); V.preload = 'auto';
+    L.appendChild(V);
+    stage.appendChild(L); layers.push(L); vids.push(V);
+
+    const C = document.createElement('div');
+    C.className = 'copy';
+    C.innerHTML =
+      `<div class="eyebrow">${s.eyebrow}</div>`+
+      `<h2>${s.h}</h2>`+
+      `<p>${s.p}</p>`+
+      (s.tags && s.tags.length ? `<div class="tags">${s.tags.map(t=>`<span>${t}</span>`).join('')}</div>` : '')+
+      (s.cta ? `<a class="cta" href="${s.ctaHref||'#'}">${s.cta}</a>` : '');
+    stage.appendChild(C); copies.push(C);
+
+    const seg = document.createElement('section');
+    seg.className = 'seg'; track.appendChild(seg);
+
+    const b = document.createElement('button');
+    b.innerHTML = `<span class="label">${s.nav}</span><span class="dot"></span>`;
+    b.addEventListener('click', () => window.scrollTo({top: i*window.innerHeight, behavior:'smooth'}));
+    rail.appendChild(b); dots.push(b);
+  });
+
+  const tail = document.createElement('div');
+  tail.style.height = '72svh';
+  track.appendChild(tail);
+
+  SCENES.forEach((s,i) => {
+    if(!s.clip) return;
+    fetch(s.clip).then(r => { if(!r.ok) throw new Error('no clip'); return r.blob(); })
+      .then(b => {
+        const V = vids[i];
+        V.src = URL.createObjectURL(b);
+        V.addEventListener('loadedmetadata', () => { clip[i].dur = V.duration || 0; });
+        V.addEventListener('seeked', () => {
+          clip[i].seeking = false;
+          if(clip[i].want >= 0 && Math.abs(V.currentTime - clip[i].want) > 0.04){
+            clip[i].seeking = true; V.currentTime = clip[i].want;
+          }
+        });
+        const onReady = () => { clip[i].ready = true; render(); };
+        V.addEventListener('canplay', onReady, {once:true});
+        V.addEventListener('loadeddata', onReady, {once:true});
+      })
+      .catch(() => {});
+  });
+
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const smooth=t=>{t=clamp(t,0,1);return t*t*(3-2*t);};
+  const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+  function seek(i, t){
+    const V = vids[i], st = clip[i];
+    if(!st.ready || st.dur<=0) return;
+    const target = clamp(t,0,0.999) * st.dur;
+    st.want = target;
+    if(!st.seeking){ st.seeking = true; try{ V.currentTime = target; }catch(e){ st.seeking=false; } }
+  }
+
+  let active = -1;
+  function render(){
+    const vh = window.innerHeight;
+    const seg = clamp(window.scrollY / vh, 0, N-0.0001);
+    const i = Math.floor(seg);
+    const t = seg - i;
+    const CF = 0.80;
+
+    for(let j=0;j<N;j++){
+      const L=layers[j], C=copies[j], V=vids[j], st=clip[j];
+      let op=0, sc=1.06, cop=0, cy=26;
+      const isVid = st.ready && st.dur>0;
+
+      if(j===i){
+        op = t < CF ? 1 : 1 - smooth((t-CF)/(1-CF));
+        if(isVid){ sc = 1; seek(j, t); }
+        else { sc = 1.06 + 0.17*t; }
+        const inF  = (i===0) ? 1 : smooth((t-0.04)/0.16);
+        const outF = (i===N-1) ? 1 : 1 - smooth((t-0.62)/0.18);
+        cop = inF * outF;
+        cy  = 26*(1-inF);
+      } else if(j===i+1){
+        const k = (t-CF)/(1-CF);
+        op = t < CF ? 0 : smooth(k);
+        if(isVid){ sc = 1; seek(j, 0); }
+        else { sc = 1.02 + 0.04*smooth(k); }
+      }
+      L.style.opacity = op.toFixed(3);
+      L.style.transform = reduce ? 'none' : `scale(${sc.toFixed(4)})`;
+      L.style.zIndex = (j===i)?2:(j===i+1?3:0);
+      if(V) V.style.opacity = isVid ? '1' : '0';
+      C.style.opacity = cop.toFixed(3);
+      C.style.transform = `translateY(${cy.toFixed(1)}px)`;
+      C.style.zIndex = (j===i && cop>0.02)?5:4;
+      C.style.pointerEvents = (j===i && cop>0.5)?'auto':'none';
+    }
+    prog.style.width = Math.min(100, seg/(N-1)*100).toFixed(2)+'%';
+    const act = Math.round(seg);
+    if(act!==active){ active=act; dots.forEach((d,k)=>d.classList.toggle('active',k===clamp(active,0,N-1))); }
+    hint.style.opacity = window.scrollY > vh*0.4 ? 0 : 1;
+  }
+
+  let ticking=false;
+  function onScroll(){ if(!ticking){ ticking=true; requestAnimationFrame(()=>{render(); ticking=false;}); } }
+  addEventListener('scroll', onScroll, {passive:true});
+  addEventListener('resize', render);
+
+  function prime(){ vids.forEach(V=>{ if(V.src){ const p=V.play(); if(p&&p.then) p.then(()=>V.pause()).catch(()=>{}); } }); render(); }
+  addEventListener('touchstart', prime, {once:true, passive:true});
+  addEventListener('pointerdown', prime, {once:true});
+
+  let loaded=0;
+  SCENES.forEach(s=>{ const im=new Image(); im.onload=im.onerror=()=>{ if(++loaded===N) render(); }; im.src=s.img; });
+  render();
+})();
+</script>
+</body>
+</html>

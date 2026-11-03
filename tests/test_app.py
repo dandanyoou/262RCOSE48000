@@ -17,6 +17,13 @@ def client():
     test_app = app_module.create_app(database_uri="sqlite:///:memory:")
     test_app.config["TESTING"] = True
     with test_app.test_client() as c:
+        # 관리자 액션(업로드·시뮬레이션 실행 등)이 로그인을 요구하므로, 이
+        # 기존 테스트 전부가 암묵적으로 가정하는 "관리자로 로그인된 상태"를
+        # 픽스처에서 한 번에 만들어준다 — 테스트마다 로그인을 반복하지 않게.
+        c.post(
+            "/signup",
+            data={"store_name": "테스트 매장", "username": "tester", "password": "testpass123"},
+        )
         yield c
 
 
@@ -106,3 +113,57 @@ def test_compare_requires_both_simruns_done(client):
     resp = client.get("/compare")
     assert resp.status_code == 200
     assert "비교할 SimRun".encode("utf-8") in resp.data
+
+
+@pytest.fixture
+def anon_client():
+    """로그인 안 한 뷰어 세션 — client 픽스처와 달리 signup을 안 한다."""
+    test_app = app_module.create_app(database_uri="sqlite:///:memory:")
+    test_app.config["TESTING"] = True
+    with test_app.test_client() as c:
+        yield c
+
+
+def test_viewer_pages_work_without_login(anon_client):
+    assert anon_client.get("/").status_code == 200
+    assert anon_client.get("/compare").status_code == 200
+
+
+def test_admin_pages_redirect_to_login_when_anonymous(anon_client):
+    for path in ["/scan", "/layouts/upload"]:
+        resp = anon_client.get(path)
+        assert resp.status_code == 302
+        assert "/login" in resp.headers["Location"]
+
+
+def test_admin_actions_redirect_to_login_when_anonymous(anon_client):
+    resp = _upload(anon_client)
+    assert resp.status_code == 302
+    assert "/login" in resp.headers["Location"]
+
+
+def test_signup_then_login_roundtrip(anon_client):
+    signup_resp = anon_client.post(
+        "/signup",
+        data={"store_name": "둘러보기 매장", "username": "owner1", "password": "verysecret1"},
+    )
+    assert signup_resp.status_code == 302  # 가입하면 바로 로그인된 채로 리다이렉트
+    assert anon_client.get("/scan").status_code == 200  # 이제 관리자 페이지 접근 가능
+
+    anon_client.post("/logout")
+    assert anon_client.get("/scan").status_code == 302  # 로그아웃하면 다시 막힘
+
+    login_resp = anon_client.post("/login", data={"username": "owner1", "password": "verysecret1"})
+    assert login_resp.status_code == 302
+    assert anon_client.get("/scan").status_code == 200
+
+
+def test_login_rejects_wrong_password(anon_client):
+    anon_client.post(
+        "/signup",
+        data={"store_name": "매장", "username": "owner2", "password": "correcthorse1"},
+    )
+    anon_client.post("/logout")
+    resp = anon_client.post("/login", data={"username": "owner2", "password": "wrongpassword"})
+    assert resp.status_code == 200  # 에러와 함께 로그인 폼 다시 렌더
+    assert "올바르지 않습니다".encode("utf-8") in resp.data

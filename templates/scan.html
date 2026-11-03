@@ -1,39 +1,91 @@
 {% extends "base.html" %}
 {% block content %}
-<h2>공간 스캔 (실험 기능)</h2>
-<p class="muted">휴대폰으로 열어서 공간을 천천히 한 바퀴 돌며 촬영하세요.
-걷는 속도로, 벽/바닥/부스가 겹쳐서 여러 각도로 보이게 찍을수록 결과가 좋습니다.
-<strong>Polycam 같은 전문 앱보다 정확도는 낮습니다</strong> — 이건 같은 원리를
-직접 구현해본 실험 버전입니다.</p>
+<p class="hud-label" style="margin:0 0 .4rem">SPACE SCAN</p>
+<h2>공간 스캔</h2>
+<p class="muted">LiDAR가 있는 아이폰(12 Pro 이상)이라면 <strong>Scaniverse</strong> 같은
+무료 앱으로 공간을 스캔하고 OBJ로 내보낸 뒤, 그 파일들을 아래에 올리면 끝입니다.
+센서로 직접 잰 값이라 가장 정확하고 빠릅니다.</p>
 
-<div class="card">
-  <video id="preview" autoplay playsinline muted style="width:100%;border-radius:10px;background:#000;max-height:60vh"></video>
-  <div style="margin-top:1rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
-    <button id="btn-start">촬영 시작</button>
-    <button id="btn-stop" disabled style="background:#dc2626">촬영 종료</button>
-    <span id="rec-indicator" class="muted"></span>
+{% if venues %}
+<div class="card hud-frame" style="margin-top:1rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
+  <label>연결할 매장 (선택)</label>
+  <select id="scan-venue-select">
+    <option value="">연결 안 함</option>
+    {% for v in venues %}
+    <option value="{{ v.id }}">{{ v.name }}</option>
+    {% endfor %}
+  </select>
+  <p class="muted" style="margin:.3rem 0 0">매장을 연결하면 플랫폼 홈과 배치 시뮬레이션에서 이 스캔이 같은 매장 데이터로 묶여 보입니다.</p>
+</div>
+{% endif %}
+
+<div class="card hud-frame" style="margin-top:1rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
+  <span class="hud-corner hud-corner-bl"></span>
+  <span class="hud-corner hud-corner-br"></span>
+  <h3>LiDAR 스캔 파일 올리기</h3>
+  <label>이 스캔의 이름</label>
+  <input id="mesh-scan-name" placeholder="예: 전시장 A홀">
+  <label>3D 파일 — OBJ로 내보냈다면 .obj + .mtl + 텍스처 사진(.jpg)을 같이 선택하세요</label>
+  <input type="file" id="mesh-file-input" accept=".obj,.ply,.glb,.gltf,.stl,.mtl,.jpg,.jpeg,.png" multiple>
+  <p class="muted" style="margin:.3rem 0 0">같이 올리면 실제 색이 입혀진 모델로 보입니다. .obj 파일 하나만 올려도 되지만(회색 모델) .mtl·텍스처 사진을 빼면 색이 안 입혀집니다.</p>
+  <button id="btn-mesh-upload">업로드하고 바로 보기</button>
+  <p class="muted" id="mesh-upload-status"></p>
+</div>
+
+<div id="error-box" class="error" style="display:none;margin:1rem 0"></div>
+
+<details style="margin-top:1.5rem">
+  <summary class="muted mono" style="cursor:pointer;font-size:.8rem;letter-spacing:.04em">LIDAR 없이 일반 영상/사진으로 해보기</summary>
+  <p class="muted" style="margin-top:.8rem">LiDAR가 없는 기기라면 아래로도 됩니다 — 다만 면이 아니라
+  점군(점 구름)까지만 나옵니다. 영상/사진은 COLMAP(Structure-from-Motion 엔진)으로 재구성됩니다.</p>
+
+  <div class="card">
+    <video id="preview" autoplay playsinline muted style="width:100%;border-radius:10px;background:#000;max-height:60vh"></video>
+    <div style="margin-top:1rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
+      <button id="btn-start">촬영 시작</button>
+      <button id="btn-stop" disabled style="background:#dc2626">촬영 종료</button>
+      <span id="rec-indicator" class="muted"></span>
+    </div>
+    <p class="muted" style="margin:.6rem 0 0">브라우저 카메라는 https(또는 이 컴퓨터의 localhost)가 아니면
+    막힙니다 — 다른 기기에서 LAN 주소로 접속했다면 이 방법 대신 아래 "영상 올리기"를 쓰세요.</p>
   </div>
-  <div id="error-box" class="error" style="display:none;margin-top:.8rem"></div>
-</div>
 
-<div class="card" id="upload-card" style="display:none">
-  <h3>방금 찍은 영상 업로드</h3>
-  <label>이 스캔의 이름</label>
-  <input id="scan-name" placeholder="예: 우리집 거실">
-  <button id="btn-upload">업로드하고 3D 재구성 시작</button>
-  <p class="muted" id="upload-status"></p>
-</div>
+  <div class="card" id="upload-card" style="display:none">
+    <h3>방금 찍은 영상 업로드</h3>
+    <label>이 스캔의 이름</label>
+    <input id="scan-name" placeholder="예: 우리집 거실">
+    <button id="btn-upload">업로드하고 3D 재구성 시작</button>
+    <p class="muted" id="upload-status"></p>
+  </div>
 
-<div class="card">
-  <h3>이미 찍어둔 영상 올리기</h3>
-  <p class="muted">휴대폰에서 이 컴퓨터로 AirDrop/카톡 등으로 옮긴 영상 파일이 있으면 바로 올리세요 — 카메라 권한 없이도 됩니다.</p>
-  <label>이 스캔의 이름</label>
-  <input id="file-scan-name" placeholder="예: 우리집 거실">
-  <label>영상 파일</label>
-  <input type="file" id="file-input" accept="video/*">
-  <button id="btn-file-upload">업로드하고 3D 재구성 시작</button>
-  <p class="muted" id="file-upload-status"></p>
-</div>
+  <div class="card">
+    <h3>이미 찍어둔 영상 올리기</h3>
+    <p class="muted">휴대폰에서 이 컴퓨터로 AirDrop/카톡 등으로 옮긴 영상 파일이 있으면 바로 올리세요 — 카메라 권한 없이도 됩니다.</p>
+    <label>이 스캔의 이름</label>
+    <input id="file-scan-name" placeholder="예: 우리집 거실">
+    <label>영상 파일</label>
+    <input type="file" id="file-input" accept="video/*">
+    <button id="btn-file-upload">업로드하고 3D 재구성 시작</button>
+    <p class="muted" id="file-upload-status"></p>
+  </div>
+
+  <div class="card">
+    <h3>여러 각도에서 찍은 영상/사진 한 번에 올리기</h3>
+    <p class="muted">한 공간을 여러 번 나눠서 찍었거나, 영상 중간에 사진도 같이 찍었다면
+    한 번에 다 선택해서 올리세요 — COLMAP이 전부 한 프레임 풀로 합쳐서 하나로
+    재구성합니다. 같은 폰으로 찍은 것을 전제로 합니다.</p>
+    <label>이 스캔의 이름</label>
+    <input id="multi-scan-name" placeholder="예: 팝업스토어 전체">
+    <label>영상·사진 파일 (여러 개 선택 가능)</label>
+    <input type="file" id="multi-file-input" accept="video/*,image/*" multiple>
+    <button id="btn-multi-upload">업로드하고 합쳐서 재구성 시작</button>
+    <p class="muted" id="multi-upload-status"></p>
+  </div>
+</details>
 
 <script>
 let stream, recorder, chunks = [];
@@ -48,6 +100,11 @@ async function startCamera() {
   } catch (e) {
     showError("카메라 접근 실패: " + e.message + " (브라우저가 카메라 권한을 허용했는지 확인하세요. https가 아니면 대부분의 브라우저가 카메라를 막습니다.)");
   }
+}
+
+function selectedVenueId() {
+  const el = document.getElementById("scan-venue-select");
+  return el ? el.value : "";
 }
 
 function showError(msg) {
@@ -82,6 +139,7 @@ async function uploadVideo(fileOrBlob, filename, name, statusEl) {
   const form = new FormData();
   form.append("video", fileOrBlob, filename);
   form.append("name", name);
+  form.append("venue_id", selectedVenueId());
   statusEl.textContent = `업로드 중... (${(fileOrBlob.size / 1024 / 1024).toFixed(1)}MB)`;
   try {
     const res = await fetch("{{ url_for('scan_upload') }}", { method: "POST", body: form });
@@ -108,6 +166,66 @@ document.getElementById("btn-file-upload").onclick = () => {
     return;
   }
   uploadVideo(file, file.name, document.getElementById("file-scan-name").value, document.getElementById("file-upload-status"));
+};
+
+document.getElementById("btn-multi-upload").onclick = async () => {
+  const files = document.getElementById("multi-file-input").files;
+  const statusEl = document.getElementById("multi-upload-status");
+  if (!files || files.length === 0) {
+    showError("영상 또는 사진 파일을 하나 이상 선택하세요.");
+    return;
+  }
+  const form = new FormData();
+  let totalMB = 0;
+  for (const f of files) {
+    form.append("files", f, f.name);
+    totalMB += f.size;
+  }
+  form.append("name", document.getElementById("multi-scan-name").value);
+  form.append("venue_id", selectedVenueId());
+  statusEl.textContent = `업로드 중... (파일 ${files.length}개, ${(totalMB / 1024 / 1024).toFixed(1)}MB)`;
+  try {
+    const res = await fetch("{{ url_for('scan_upload_multi') }}", { method: "POST", body: form });
+    const data = await res.json();
+    if (data.error) {
+      showError(data.error);
+      statusEl.textContent = "";
+      return;
+    }
+    window.location.href = data.redirect;
+  } catch (e) {
+    showError("업로드 실패: " + e.message);
+  }
+};
+
+document.getElementById("btn-mesh-upload").onclick = async () => {
+  const files = document.getElementById("mesh-file-input").files;
+  const statusEl = document.getElementById("mesh-upload-status");
+  if (!files || files.length === 0) {
+    showError("3D 파일을 선택하세요.");
+    return;
+  }
+  const form = new FormData();
+  let totalMB = 0;
+  for (const f of files) {
+    form.append("files", f, f.name);
+    totalMB += f.size;
+  }
+  form.append("name", document.getElementById("mesh-scan-name").value);
+  form.append("venue_id", selectedVenueId());
+  statusEl.textContent = `업로드 중... (파일 ${files.length}개, ${(totalMB / 1024 / 1024).toFixed(1)}MB)`;
+  try {
+    const res = await fetch("{{ url_for('scan_upload_file') }}", { method: "POST", body: form });
+    const data = await res.json();
+    if (data.error) {
+      showError(data.error);
+      statusEl.textContent = "";
+      return;
+    }
+    window.location.href = data.redirect;
+  } catch (e) {
+    showError("업로드 실패: " + e.message);
+  }
 };
 </script>
 {% endblock %}

@@ -6,17 +6,18 @@
   <div id="result-box"></div>
 </div>
 
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
-  }
-}
-</script>
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { buildFloorTexture } from "{{ url_for('static', filename='heatmap3d.js') }}";
+
+let currentAnnotations = [];
+let floorHeatmapData = null; // { geometry, heatmap, calib } or null — 매장 연결 + 완료된 시뮬레이션이 있을 때만
+let heatmapVisible = false;
+let tourCtx = null; // { scene }
+let freeCtx = null;  // { scene, camera, renderer, controls, object, markerGroup, maxDist, center, heatmapPlane }
+let annotateMode = false;
+const raycaster = new THREE.Raycaster();
 
 function centerAndSpread(flatPositions) {
   let cx = 0, cy = 0, cz = 0;
@@ -31,7 +32,131 @@ function centerAndSpread(flatPositions) {
   return { cx, cy, cz, maxDist };
 }
 
-function setupScene(container, cx, cy, cz, maxDist, bg) {
+// 점군/메시 geometry만 만들고 scene에 아직 넣지 않은 Object3D로 반환 —
+// 자유 탐색 뷰어와 스크롤 투어 뷰어가 같은 지오메트리 빌더를 공유한다.
+function buildPointCloudObject(points) {
+  const positions = new Float32Array(points.length * 3);
+  points.forEach((p, i) => { positions[i*3]=p[0]; positions[i*3+1]=p[1]; positions[i*3+2]=p[2]; });
+  const { cx, cy, cz, maxDist } = centerAndSpread(positions);
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  const mat = new THREE.PointsMaterial({ color: 0xe8562a, size: 0.02 });
+  return { object: new THREE.Points(geom, mat), cx, cy, cz, maxDist };
+}
+
+function buildMeshObject(vertices, faces, uvs, textureUrl) {
+  const positions = new Float32Array(vertices.length * 3);
+  vertices.forEach((v, i) => { positions[i*3]=v[0]; positions[i*3+1]=v[1]; positions[i*3+2]=v[2]; });
+  const { cx, cy, cz, maxDist } = centerAndSpread(positions);
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geom.setIndex(faces.flat());
+  if (uvs && uvs.length === vertices.length) {
+    const uvArray = new Float32Array(uvs.length * 2);
+    uvs.forEach((uv, i) => { uvArray[i*2]=uv[0]; uvArray[i*2+1]=uv[1]; });
+    geom.setAttribute("uv", new THREE.BufferAttribute(uvArray, 2));
+  }
+  geom.computeVertexNormals();
+  // 실제 스캔 색 텍스처가 있으면 입히고, 없으면(일반 재구성 등) 기존처럼
+  // 단색 회색으로 — 둘 다 "지어낸 색"이 아니라는 걸 분명히 한다.
+  const mat = textureUrl
+    ? new THREE.MeshStandardMaterial({ map: new THREE.TextureLoader().load(textureUrl), side: THREE.DoubleSide })
+    : new THREE.MeshStandardMaterial({ color: 0xc9c4ba, side: THREE.DoubleSide, flatShading: false });
+  return { object: new THREE.Mesh(geom, mat), cx, cy, cz, maxDist };
+}
+
+// --- 바닥 혼잡도 히트맵: 연결된 매장의 배치 시뮬레이션 결과를 스캔 바닥
+// 위에 반투명하게 얹는다. 스캔 좌표계(센서 단위)와 배치 시뮬레이션 좌표계
+// (배치도 작성 단위)는 원점도 축척도 다르므로 자동으로 정확히 겹칠 수
+// 없다 — calib(offset/scale/rotation)은 관리자가 눈대중으로 맞춘 추정값이다. ---
+function floorYOf(object) {
+  return new THREE.Box3().setFromObject(object).min.y;
+}
+
+function buildHeatmapPlane(data, cx, cz, floorY, maxDist) {
+  const { geometry, heatmap, calib } = data;
+  const c = calib || { offset_x: 0, offset_z: 0, scale: 1, rotation_y: 0 };
+  const aspect = geometry.venue_width / geometry.venue_height;
+  const base = Math.max(0.5, maxDist) * 1.5 * c.scale;
+  const planeW = aspect >= 1 ? base : base * aspect;
+  const planeH = aspect >= 1 ? base / aspect : base;
+  const maxDensity = Math.max(1, ...heatmap.cells.map((cell) => cell.density));
+  const tex = buildFloorTexture(geometry.venue_width, geometry.venue_height, heatmap, maxDensity, null);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false });
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(planeW, planeH), mat);
+  plane.rotation.x = -Math.PI / 2;
+  plane.rotation.y = THREE.MathUtils.degToRad(c.rotation_y);
+  plane.position.set(cx + c.offset_x, floorY + Math.max(0.005, maxDist * 0.002), cz + c.offset_z);
+  plane.renderOrder = 1;
+  return plane;
+}
+
+// --- 핀(annotation) 마커: 관리자가 "이 자리에 이 매대가 있다" 식으로 붙인
+// 정보 — 사진이 있으면 원형 사진 뱃지, 없으면 이니셜 원으로 보여준다. 3D
+// 공간에 직접 떠 있는 핀이라 뷰어가 클릭해서 바로 상품 팝업을 열 수 있다. ---
+function makePhotoBadge(imageUrl, title) {
+  const size = 160;
+  const draw = (img) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = size; canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2 - 8, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    if (img) {
+      const scale = Math.max(size / img.width, size / img.height);
+      const w = img.width * scale, h = img.height * scale;
+      ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+    } else {
+      ctx.fillStyle = "#171b24";
+      ctx.fillRect(0, 0, size, size);
+      ctx.fillStyle = "#e8562a";
+      ctx.font = "700 64px -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText((title || "?").trim().charAt(0).toUpperCase(), size / 2, size / 2 + 6);
+    }
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2 - 5, 0, Math.PI * 2);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = "#e8562a";
+    ctx.stroke();
+    const tex = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, sizeAttenuation: true });
+    const sprite = new THREE.Sprite(mat);
+    sprite.renderOrder = 999;
+    return sprite;
+  };
+  return new Promise((resolve) => {
+    if (!imageUrl) { resolve(draw(null)); return; }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(draw(img));
+    img.onerror = () => resolve(draw(null));
+    img.src = imageUrl;
+  });
+}
+
+function addAnnotationMarkers(scene, annotations, maxDist) {
+  const group = new THREE.Group();
+  const badgeScale = Math.max(0.25, maxDist * 0.13);
+  annotations.forEach((a) => {
+    makePhotoBadge(a.image_url, a.title).then((badge) => {
+      badge.scale.set(badgeScale, badgeScale, 1);
+      badge.position.set(a.x, a.y, a.z);
+      badge.userData.annotationId = a.id;
+      group.add(badge);
+    });
+  });
+  scene.add(group);
+  return group;
+}
+
+// --- 자유 탐색 뷰어 (드래그 회전, 스크롤 확대/축소) ---
+function setupFreeScene(container, cx, cy, cz, maxDist, bg, onCameraChange) {
   const width = container.clientWidth || 440, height = 420;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(bg);
@@ -47,6 +172,7 @@ function setupScene(container, cx, cy, cz, maxDist, bg) {
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(cx, cy, cz);
   controls.enableDamping = true;
+  if (onCameraChange) controls.addEventListener("change", onCameraChange);
 
   function animate() {
     controls.update();
@@ -54,37 +180,387 @@ function setupScene(container, cx, cy, cz, maxDist, bg) {
     requestAnimationFrame(animate);
   }
   animate();
-  return scene;
+  return { scene, camera, renderer, controls };
 }
 
-function renderPointCloud(container, points) {
-  const positions = new Float32Array(points.length * 3);
-  points.forEach((p, i) => { positions[i*3]=p[0]; positions[i*3+1]=p[1]; positions[i*3+2]=p[2]; });
-  const { cx, cy, cz, maxDist } = centerAndSpread(positions);
-  const scene = setupScene(container, cx, cy, cz, maxDist, "#0f172a");
+// --- 미니맵: 스캔을 위에서 내려다본 점 분포 + 현재 카메라 위치/방향 ---
+function buildMinimap(canvas, xzPoints, maxDist) {
+  const ctx = canvas.getContext("2d");
+  const size = canvas.width;
+  const span = Math.max(0.5, maxDist) * 1.3;
+  const toCanvas = (x, z) => [size / 2 + (x / span) * (size / 2 * 0.88), size / 2 + (z / span) * (size / 2 * 0.88)];
+  return {
+    draw(camX, camZ, targetX, targetZ) {
+      ctx.clearRect(0, 0, size, size);
+      ctx.fillStyle = "rgba(17,21,28,0.94)";
+      ctx.beginPath(); ctx.arc(size / 2, size / 2, size / 2 - 1, 0, Math.PI * 2); ctx.fill();
 
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  const mat = new THREE.PointsMaterial({ color: 0x4ade80, size: 0.02 });
-  scene.add(new THREE.Points(geom, mat));
+      ctx.fillStyle = "rgba(232,86,42,0.5)";
+      for (let i = 0; i < xzPoints.length; i += 2) {
+        const [px, py] = toCanvas(xzPoints[i], xzPoints[i + 1]);
+        if (px < 0 || px > size || py < 0 || py > size) continue;
+        ctx.fillRect(px, py, 1.3, 1.3);
+      }
+
+      const [mx, my] = toCanvas(camX, camZ);
+      const [tx, ty] = toCanvas(targetX, targetZ);
+      const angle = Math.atan2(tx - mx, ty - my);
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.rotate(angle);
+      ctx.fillStyle = "#3ecf8e";
+      ctx.beginPath();
+      ctx.moveTo(0, -6); ctx.lineTo(4, 5); ctx.lineTo(-4, 5); ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = "rgba(255,255,255,0.2)";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(size / 2, size / 2, size / 2 - 1, 0, Math.PI * 2); ctx.stroke();
+    },
+  };
 }
 
-function renderMesh(container, vertices, faces) {
-  const positions = new Float32Array(vertices.length * 3);
-  vertices.forEach((v, i) => { positions[i*3]=v[0]; positions[i*3+1]=v[1]; positions[i*3+2]=v[2]; });
-  const { cx, cy, cz, maxDist } = centerAndSpread(positions);
-  const scene = setupScene(container, cx, cy, cz, maxDist, "#eef2f7");
-  scene.add(new THREE.AmbientLight(0xffffff, 0.6));
-  const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+function sampleXZ(positionAttrArray, cx, cz, maxSamples) {
+  const count = positionAttrArray.length / 3;
+  const stride = Math.max(1, Math.floor(count / maxSamples));
+  const out = [];
+  for (let i = 0; i < count; i += stride) {
+    out.push(positionAttrArray[i * 3] - cx, positionAttrArray[i * 3 + 2] - cz);
+  }
+  return out;
+}
+
+function renderFree(container, data, showingMesh) {
+  const build = (showingMesh && data.has_mesh)
+    ? buildMeshObject(data.mesh_vertices, data.mesh_faces, data.mesh_uvs, data.texture_url)
+    : buildPointCloudObject(data.points);
+
+  const minimapCanvas = document.getElementById("scan-minimap");
+  const minimapWrap = document.getElementById("scan-minimap-wrap");
+  let minimap = null;
+  if (minimapCanvas) {
+    const posAttr = build.object.geometry.attributes.position.array;
+    minimap = buildMinimap(minimapCanvas, sampleXZ(posAttr, build.cx, build.cz, 1500), build.maxDist);
+  }
+  const updateMinimap = () => {
+    if (!minimap || !freeCtx) return;
+    const cam = freeCtx.camera.position, tgt = freeCtx.controls.target;
+    minimap.draw(cam.x - build.cx, cam.z - build.cz, tgt.x - build.cx, tgt.z - build.cz);
+  };
+
+  const { scene, camera, renderer, controls } = setupFreeScene(container, build.cx, build.cy, build.cz, build.maxDist, "#1d1b18", updateMinimap);
+  if (showingMesh && data.has_mesh) {
+    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+    const sun = new THREE.DirectionalLight(0xfff4e8, 0.95);
+    sun.position.set(build.cx + build.maxDist, build.cy + build.maxDist * 2, build.cz + build.maxDist);
+    scene.add(sun);
+  }
+  scene.add(build.object);
+  const markerGroup = addAnnotationMarkers(scene, currentAnnotations, build.maxDist);
+  raycaster.params.Points.threshold = Math.max(0.02, build.maxDist * 0.012);
+  freeCtx = {
+    scene, camera, renderer, controls,
+    object: build.object, markerGroup, maxDist: build.maxDist,
+    center: new THREE.Vector3(build.cx, build.cy, build.cz),
+    heatmapPlane: null,
+  };
+  if (heatmapVisible && floorHeatmapData) showFreeHeatmapPlane();
+  updateCanvasCursor();
+  updateMinimap();
+  if (minimap && minimapWrap) minimapWrap.style.display = "block";
+}
+
+function showFreeHeatmapPlane() {
+  if (!freeCtx || !floorHeatmapData) return;
+  if (freeCtx.heatmapPlane) freeCtx.scene.remove(freeCtx.heatmapPlane);
+  const floorY = floorYOf(freeCtx.object);
+  const plane = buildHeatmapPlane(floorHeatmapData, freeCtx.center.x, freeCtx.center.z, floorY, freeCtx.maxDist);
+  freeCtx.scene.add(plane);
+  freeCtx.heatmapPlane = plane;
+}
+
+function hideFreeHeatmapPlane() {
+  if (freeCtx && freeCtx.heatmapPlane) {
+    freeCtx.scene.remove(freeCtx.heatmapPlane);
+    freeCtx.heatmapPlane = null;
+  }
+}
+
+function setupHeatmapCalibPanel() {
+  const panel = document.getElementById("heatmap-calib-panel");
+  if (!panel || !floorHeatmapData) return;
+  const calib = floorHeatmapData.calib || { offset_x: 0, offset_z: 0, scale: 1, rotation_y: 0 };
+  const xEl = document.getElementById("calib-offset-x");
+  const zEl = document.getElementById("calib-offset-z");
+  const sEl = document.getElementById("calib-scale");
+  const rEl = document.getElementById("calib-rotation");
+  xEl.value = calib.offset_x; zEl.value = calib.offset_z; sEl.value = calib.scale; rEl.value = calib.rotation_y;
+
+  const applyLive = () => {
+    floorHeatmapData.calib = {
+      offset_x: parseFloat(xEl.value) || 0,
+      offset_z: parseFloat(zEl.value) || 0,
+      scale: Math.max(0.05, parseFloat(sEl.value) || 1),
+      rotation_y: parseFloat(rEl.value) || 0,
+    };
+    if (heatmapVisible) showFreeHeatmapPlane();
+  };
+  [xEl, zEl, sEl, rEl].forEach((el) => el.addEventListener("input", applyLive));
+
+  document.getElementById("btn-calib-save").onclick = async () => {
+    const statusEl = document.getElementById("calib-status");
+    statusEl.textContent = "저장 중...";
+    try {
+      const res = await fetch("{{ url_for('save_heatmap_calibration', scan_id=scan.id) }}", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(floorHeatmapData.calib),
+      });
+      const result = await res.json();
+      if (result.error) { statusEl.textContent = result.error; return; }
+      statusEl.textContent = "저장됨";
+      setTimeout(() => { statusEl.textContent = ""; }, 1500);
+    } catch (e) {
+      statusEl.textContent = "저장 실패: " + e.message;
+    }
+  };
+}
+
+// --- 스크롤 투어: 조감 궤도 -> 줌인 -> 통계 오버레이, 단일 연속 카메라 모션 ---
+function setupScrollTour(canvas, sectionEl, overlayEl, progressFillEl, object, cx, cy, cz, maxDist, bg) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(bg);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+  const sun = new THREE.DirectionalLight(0xfff4e8, 0.95);
   sun.position.set(cx + maxDist, cy + maxDist * 2, cz + maxDist);
   scene.add(sun);
+  scene.add(object);
+  addAnnotationMarkers(scene, currentAnnotations, maxDist);
+  if (floorHeatmapData) {
+    scene.add(buildHeatmapPlane(floorHeatmapData, cx, cz, floorYOf(object), maxDist));
+  }
+  tourCtx = { scene };
 
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geom.setIndex(faces.flat());
-  geom.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, side: THREE.DoubleSide, flatShading: false });
-  scene.add(new THREE.Mesh(geom, mat));
+  const center = new THREE.Vector3(cx, cy, cz);
+  const camera = new THREE.PerspectiveCamera(55, 1, 0.01, Math.max(1, maxDist) * 30);
+  const overviewR = Math.max(1, maxDist * 2.0);
+  const closeR = Math.max(0.3, maxDist * 0.55);
+
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w === 0 || h === 0) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
+  function progress() {
+    const rect = sectionEl.getBoundingClientRect();
+    const total = rect.height - window.innerHeight;
+    if (total <= 0) return 1;
+    return Math.min(1, Math.max(0, -rect.top / total));
+  }
+
+  function cameraForProgress(p) {
+    let radius, theta, phi;
+    if (p < 0.6) {
+      const t = p / 0.6;
+      radius = overviewR;
+      theta = t * Math.PI * 2.2;
+      phi = THREE.MathUtils.lerp(Math.PI * 0.32, Math.PI * 0.38, t);
+    } else {
+      const t = (p - 0.6) / 0.4;
+      radius = THREE.MathUtils.lerp(overviewR, closeR, t);
+      theta = Math.PI * 2.2 + t * Math.PI * 0.6;
+      phi = THREE.MathUtils.lerp(Math.PI * 0.38, Math.PI * 0.46, t);
+    }
+    const sph = new THREE.Spherical(radius, phi, theta);
+    camera.position.copy(new THREE.Vector3().setFromSpherical(sph).add(center));
+    camera.lookAt(center);
+  }
+
+  let ticking = false;
+  function render() {
+    const p = progress();
+    cameraForProgress(p);
+    renderer.render(scene, camera);
+    overlayEl.style.opacity = p > 0.72 ? Math.min(1, (p - 0.72) / 0.22) : 0;
+    progressFillEl.style.width = (p * 100) + "%";
+    ticking = false;
+  }
+  function onScroll() {
+    if (!ticking) { ticking = true; requestAnimationFrame(render); }
+  }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  render();
+}
+
+// --- 핀 추가 모드: 자유 탐색 뷰어 클릭 -> 3D 좌표 -> 제목/설명 입력 ---
+function updateCanvasCursor() {
+  if (freeCtx) freeCtx.renderer.domElement.style.cursor = annotateMode ? "crosshair" : "grab";
+}
+
+function onFreeCanvasClick(event) {
+  if (!freeCtx) return;
+  const rect = freeCtx.renderer.domElement.getBoundingClientRect();
+  const mouse = new THREE.Vector2(
+    ((event.clientX - rect.left) / rect.width) * 2 - 1,
+    -((event.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(mouse, freeCtx.camera);
+
+  // 핀(사진 뱃지)이 모델보다 우선 — 핀을 클릭하면 모드와 상관없이 항상
+  // 상품 팝업이 열린다(뷰어도 볼 수 있어야 하는 정보라서).
+  const markerHits = raycaster.intersectObjects(freeCtx.markerGroup.children, false);
+  const markerHit = markerHits.find((h) => h.object.userData.annotationId != null);
+  if (markerHit) {
+    openProductPopup(markerHit.object.userData.annotationId);
+    return;
+  }
+
+  if (!annotateMode) return;
+  closeProductPopup();
+  const hits = raycaster.intersectObject(freeCtx.object, false);
+  if (hits.length === 0) return;
+  openAnnotationForm(hits[0].point);
+}
+
+// --- 상품 팝업: 핀 클릭 -> 사진/제목/설명 + 같은 스캔의 다른 핀 그리드 ---
+function openProductPopup(annotationId) {
+  const a = currentAnnotations.find((x) => x.id === annotationId);
+  if (!a) return;
+  document.getElementById("annotate-form").style.display = "none";
+  document.getElementById("product-popup-id").textContent = `/scan/{{ scan.id }}: pin_${a.id}`;
+  const img = document.getElementById("product-popup-image");
+  if (a.image_url) { img.src = a.image_url; img.style.display = "block"; } else { img.style.display = "none"; }
+  document.getElementById("product-popup-title").textContent = a.title;
+  const descEl = document.getElementById("product-popup-desc");
+  descEl.textContent = a.description || "";
+  descEl.style.display = a.description ? "block" : "none";
+
+  const related = currentAnnotations.filter((x) => x.id !== annotationId);
+  const relatedEl = document.getElementById("product-popup-related");
+  document.getElementById("product-popup-related-label").style.display = related.length ? "block" : "none";
+  relatedEl.innerHTML = related.map((o) => `
+    <button class="related-item-btn" data-id="${o.id}" style="margin:0;padding:.4rem;background:var(--bg-elevated);border:1px solid var(--line);border-radius:var(--radius-sm);display:flex;flex-direction:column;align-items:center;gap:.35rem;font-size:.68rem;color:var(--ink);cursor:pointer">
+      ${o.image_url
+        ? `<img src="${o.image_url}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:var(--radius-sm)">`
+        : `<div style="width:100%;aspect-ratio:1;background:var(--surface-solid);border-radius:var(--radius-sm);display:flex;align-items:center;justify-content:center;color:var(--primary);font-weight:700">${o.title.charAt(0).toUpperCase()}</div>`}
+      <span style="text-align:center;line-height:1.25">${o.title}</span>
+    </button>
+  `).join("");
+  relatedEl.querySelectorAll("[data-id]").forEach((btn) => {
+    btn.onclick = () => openProductPopup(parseInt(btn.dataset.id, 10));
+  });
+
+  document.getElementById("product-popup").style.display = "block";
+}
+
+function closeProductPopup() {
+  document.getElementById("product-popup").style.display = "none";
+}
+
+// --- 상단 방문자 추이 위젯: 연결된 매장의 실제 시뮬레이션 기록(방문자 수,
+// 평균 체류시간)만 쓴다 — 매장 연결이 없거나 시뮬레이션 기록이 없으면 숨김. ---
+function renderVenueTrendWidget(stats) {
+  const widget = document.getElementById("venue-trend-widget");
+  if (!widget || !stats) return;
+  document.getElementById("venue-trend-name").textContent = `${stats.venue_name} · 방문자 추이`;
+  const poly = document.getElementById("venue-trend-polyline");
+  poly.setAttribute("points", stats.visitor_trend_points.map((p) => p.join(",")).join(" "));
+  const dwellEl = document.getElementById("venue-trend-dwell");
+  dwellEl.textContent = stats.avg_dwell_s != null
+    ? `평균 체류 ${stats.avg_dwell_s}초 · 시뮬레이션 ${stats.simrun_count}회`
+    : `시뮬레이션 ${stats.simrun_count}회 (체류시간 데이터 없음)`;
+  widget.style.display = "block";
+}
+
+function openAnnotationForm(point) {
+  closeProductPopup();
+  const formBox = document.getElementById("annotate-form");
+  formBox.style.display = "block";
+  formBox.dataset.x = point.x;
+  formBox.dataset.y = point.y;
+  formBox.dataset.z = point.z;
+  document.getElementById("annotate-coord").textContent =
+    `위치: (${point.x.toFixed(2)}, ${point.y.toFixed(2)}, ${point.z.toFixed(2)})`;
+  document.getElementById("annotate-title").value = "";
+  document.getElementById("annotate-desc").value = "";
+  document.getElementById("annotate-image").value = "";
+  document.getElementById("annotate-title").focus();
+}
+
+async function saveAnnotation() {
+  const formBox = document.getElementById("annotate-form");
+  const title = document.getElementById("annotate-title").value.trim();
+  if (!title) { document.getElementById("annotate-title").focus(); return; }
+  const form = new FormData();
+  form.append("x", formBox.dataset.x);
+  form.append("y", formBox.dataset.y);
+  form.append("z", formBox.dataset.z);
+  form.append("title", title);
+  form.append("description", document.getElementById("annotate-desc").value.trim());
+  const imageFile = document.getElementById("annotate-image").files[0];
+  if (imageFile) form.append("image", imageFile);
+
+  const res = await fetch("{{ url_for('create_annotation', scan_id=scan.id) }}", { method: "POST", body: form });
+  const data = await res.json();
+  if (data.error) { alert(data.error); return; }
+  currentAnnotations.push(data);
+  if (freeCtx) addAnnotationMarkers(freeCtx.scene, [data], freeCtx.maxDist);
+  if (tourCtx) addAnnotationMarkers(tourCtx.scene, [data], freeCtx ? freeCtx.maxDist : 1);
+  renderAnnotationList();
+  formBox.style.display = "none";
+}
+
+async function deleteAnnotation(id) {
+  await fetch("{{ url_for('delete_annotation', scan_id=scan.id, annotation_id=0) }}".replace("/0", "/" + id), { method: "DELETE" });
+  currentAnnotations = currentAnnotations.filter((a) => a.id !== id);
+  // 마커는 그룹째로 다시 그리는 게 개별 제거보다 간단하고 안전하다.
+  if (freeCtx) {
+    freeCtx.scene.remove(freeCtx.markerGroup);
+    freeCtx.markerGroup = addAnnotationMarkers(freeCtx.scene, currentAnnotations, freeCtx.maxDist);
+  }
+  renderAnnotationList();
+}
+
+function renderAnnotationList() {
+  const listEl = document.getElementById("annotation-list");
+  if (!listEl) return;
+  if (currentAnnotations.length === 0) {
+    listEl.innerHTML = `<p class="muted">아직 등록된 정보가 없습니다.</p>`;
+    return;
+  }
+  listEl.innerHTML = currentAnnotations.map((a) => `
+    <div class="card" style="padding:.9rem 1.1rem;margin:.6rem 0;display:flex;justify-content:space-between;align-items:flex-start;gap:.8rem">
+      <div>
+        <strong>${a.title}</strong>
+        ${a.description ? `<p class="muted" style="margin:.25rem 0 0">${a.description}</p>` : ""}
+      </div>
+      ${annotateMode ? `<button data-del="${a.id}" style="margin-top:0;background:transparent;color:var(--error);padding:.3rem .6rem;font-size:.8rem">삭제</button>` : ""}
+    </div>
+  `).join("");
+  if (annotateMode) {
+    listEl.querySelectorAll("[data-del]").forEach((btn) => {
+      btn.onclick = () => deleteAnnotation(parseInt(btn.dataset.del, 10));
+    });
+  }
+}
+
+function toggleAnnotateMode() {
+  annotateMode = !annotateMode;
+  const btn = document.getElementById("btn-annotate-toggle");
+  btn.textContent = annotateMode ? "핀 추가 모드: 켜짐 (끄려면 클릭)" : "핀 추가 모드 켜기 (관리자)";
+  btn.style.background = annotateMode ? "var(--primary)" : "";
+  document.getElementById("annotate-hint").style.display = annotateMode ? "block" : "none";
+  if (!annotateMode) document.getElementById("annotate-form").style.display = "none";
+  updateCanvasCursor();
+  renderAnnotationList();
 }
 
 async function poll() {
@@ -96,35 +572,170 @@ async function poll() {
 
   if (data.status === "done") {
     const box = document.getElementById("result-box");
-    const meshNote = data.has_mesh
+    const hasPoints = Array.isArray(data.points) && data.points.length > 0;
+    const isFileImport = typeof data.mesh_method === "string" && data.mesh_method.startsWith("file_");
+    const meshNote = data.mesh_method === "roomplan"
+      ? `<p class="muted">아이폰 LiDAR(RoomPlan)로 직접 측정된 벽·문·창입니다 — 추정이나 보간 없이 센서가 잰 실측 크기·위치 그대로입니다.</p>`
+      : isFileImport
+      ? (data.mesh_method === "file_imported_mesh"
+          ? `<p class="muted">스캔 앱이 만든 메시를 그대로 가져왔습니다 — 서버가 다시 재구성하지 않은 원본입니다.</p>`
+          : `<p class="muted">업로드된 점군 파일을 서버에서 면으로 재구성했습니다(${data.mesh_method === "file_poisson" ? "Poisson" : "Ball Pivoting"} 방식).</p>`)
+      : data.has_mesh
       ? (data.mesh_method === "poisson"
           ? `<p class="muted">면(메시)으로 재구성됨 — Poisson 방식이라 관측 안 된 부분도 매끈하게 "채워서" 메울 수 있습니다. 실제로 거기 벽이 있다는 보장은 아닙니다.</p>`
           : `<p class="muted">면(메시)으로 재구성됨 — Ball Pivoting 방식이라, 실제로 점이 있는 곳만 면을 만들고 데이터 없는 곳은 구멍으로 남습니다(지어내지 않음).</p>`)
-      : `<p class="muted">면(메시) 재구성이 이 환경에서 실행되지 않아 점군만 표시합니다.</p>`;
+      : `<p class="muted">COLMAP(Structure-from-Motion)으로 번들 조정까지 거친 점군입니다 — 포즈가 표류하지 않아 위치는 정확하지만, 질감 있는 구석에만 점이 찍혀서 면(메시)으로 잇기엔 너무 성깁니다. 그래서 점군 그대로 보여줍니다.</p>`;
+    const pointStatLabel = data.mesh_method === "roomplan" ? "재구성된 꼭짓점 개수" : "재구성된 점 개수";
+    const cameraStatLabel = data.mesh_method === "roomplan"
+      ? "인식된 벽/문/창 개수"
+      : isFileImport ? "삼각형 개수" : "사용된 프레임(카메라 위치)";
+
+    currentAnnotations = data.annotations || [];
+    floorHeatmapData = data.floor_heatmap || null;
+
     box.innerHTML = `
-      <div class="stat-row" style="margin:1rem 0 1.5rem">
-        <div class="stat"><div class="num">${data.point_count}</div><div class="label">재구성된 점 개수</div></div>
-        <div class="stat"><div class="num">${data.camera_count}</div><div class="label">사용된 프레임(카메라 위치)</div></div>
+      <div class="scroll-rig" id="scroll-rig" style="position:relative;height:280vh;margin:1.25rem 0">
+        <div style="position:sticky;top:0;height:100vh;overflow:hidden;border-radius:var(--radius-lg)">
+          <canvas id="scroll-canvas" style="width:100%;height:100%;display:block"></canvas>
+          <div style="position:absolute;top:1.25rem;left:1.25rem;right:1.25rem;height:3px;background:rgba(255,255,255,.22);border-radius:var(--radius-full)">
+            <div id="scroll-progress-fill" style="height:100%;width:0%;background:var(--primary);border-radius:var(--radius-full)"></div>
+          </div>
+          <div class="mono" style="position:absolute;top:1.7rem;left:1.25rem;font-size:.7rem;letter-spacing:.08em;color:rgba(255,255,255,.7)">SCROLL TO TOUR</div>
+          <div id="scroll-overlay" style="position:absolute;inset:auto 0 0 0;padding:1.5rem;opacity:0;transition:opacity .15s;background:linear-gradient(to top, rgba(29,27,24,.88), transparent)">
+            <div class="stat-row">
+              <div class="stat"><div class="num" style="color:#fff">${data.point_count}</div><div class="label" style="color:#cfc9c0">${pointStatLabel}</div></div>
+              <div class="stat"><div class="num" style="color:#fff">${data.camera_count}</div><div class="label" style="color:#cfc9c0">${cameraStatLabel}</div></div>
+            </div>
+          </div>
+        </div>
       </div>
-      <p class="muted">드래그로 회전, 스크롤로 확대/축소. 번들 조정이 없는 간이 구현이라
-      영상이 길면 끝부분이 틀어져(표류) 보일 수 있습니다.</p>
+
+      <p class="muted">위 화면은 스크롤에 따라 카메라가 공간을 한 바퀴 돌고 안쪽으로 들어갑니다.
+      드래그로 직접 돌려보려면 아래 "둘러보기" 뷰어를 쓰세요. 주황 핀은 등록된 위치 정보입니다.</p>
       ${meshNote}
-      ${data.has_mesh ? '<div style="margin-bottom:.6rem"><button id="toggle-view">점군 보기로 전환</button></div>' : ''}
-      <div id="view-3d" style="width:100%;height:420px;border-radius:10px;overflow:hidden"></div>
+
+      <h3 style="margin-top:1.5rem">둘러보기</h3>
+      <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-bottom:.6rem">
+        ${data.has_mesh && hasPoints ? '<button id="toggle-view">점군 보기로 전환</button>' : ''}
+        ${floorHeatmapData ? '<button id="btn-heatmap-toggle" style="margin-top:0">바닥 혼잡도 히트맵 보기</button>' : ''}
+        {% if current_user.is_authenticated %}
+        <button id="btn-annotate-toggle" style="margin-top:0">핀 추가 모드 켜기 (관리자)</button>
+        {% endif %}
+      </div>
+      <p class="muted mono" id="annotate-hint" style="display:none;margin:0 0 .6rem">모델을 클릭해서 그 자리에 정보(매대·상품 등)를 등록하세요.</p>
+      {% if current_user.is_authenticated %}
+      <div class="card" id="heatmap-calib-panel" style="display:none;margin-bottom:.8rem">
+        <h4 style="margin:0 0 .4rem">히트맵 배치 조정 (관리자)</h4>
+        <p class="muted" style="margin:0 0 .8rem;font-size:.8rem">스캔과 배치 시뮬레이션은 좌표계(단위·원점)가 달라 자동으로 정확히 겹치지 않습니다 — 눈대중으로 맞춰서 저장하세요.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:.7rem">
+          <div><label>X 이동</label><input type="number" id="calib-offset-x" step="0.1"></div>
+          <div><label>Z 이동</label><input type="number" id="calib-offset-z" step="0.1"></div>
+          <div><label>배율</label><input type="number" id="calib-scale" step="0.1" min="0.1"></div>
+          <div><label>회전(도)</label><input type="number" id="calib-rotation" step="5"></div>
+        </div>
+        <div style="margin-top:.8rem;display:flex;align-items:center;gap:.6rem">
+          <button id="btn-calib-save" style="margin-top:0">저장</button>
+          <span class="muted mono" id="calib-status" style="font-size:.75rem"></span>
+        </div>
+      </div>
+      {% endif %}
+      <div id="view-3d-wrap" style="position:relative">
+        <div id="view-3d" style="width:100%;height:420px;border-radius:var(--radius-lg);overflow:hidden"></div>
+
+        <div id="venue-trend-widget" style="display:none;position:absolute;top:.8rem;left:.8rem;z-index:5;pointer-events:none;background:var(--surface);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:var(--radius-md);padding:.7rem .9rem;min-width:150px">
+          <p class="hud-label" id="venue-trend-name" style="margin:0 0 .4rem"></p>
+          <svg id="venue-trend-svg" viewBox="0 0 100 24" style="width:100%;height:22px;display:block" preserveAspectRatio="none">
+            <polyline id="venue-trend-polyline" fill="none" stroke="var(--primary)" stroke-width="2" points="" />
+          </svg>
+          <p class="muted" id="venue-trend-dwell" style="margin:.4rem 0 0;font-size:.72rem"></p>
+          <div style="height:5px;border-radius:3px;background:linear-gradient(to right,#4ade80,#fde047,#dc2626);margin-top:.5rem"></div>
+          <p class="muted" style="margin:.25rem 0 0;font-size:.65rem">한산 ← 혼잡도 → 밀집</p>
+        </div>
+
+        <div id="scan-minimap-wrap" style="display:none;position:absolute;top:.8rem;right:.8rem;z-index:5;pointer-events:none">
+          <canvas id="scan-minimap" width="130" height="130" style="border-radius:50%;display:block"></canvas>
+        </div>
+
+        <div class="card hud-frame" id="product-popup" style="display:none;position:absolute;top:8.6rem;right:.8rem;width:min(300px, calc(100% - 1.6rem));max-height:calc(100% - 9.4rem);overflow-y:auto;z-index:10;padding:1rem">
+          <span class="hud-corner hud-corner-tl"></span>
+          <span class="hud-corner hud-corner-tr"></span>
+          <button id="product-popup-close" style="position:absolute;top:.5rem;right:.5rem;background:transparent;color:var(--muted);padding:.2rem .5rem;margin:0;font-size:.9rem">✕</button>
+          <p class="hud-label mono" id="product-popup-id" style="margin:0 0 .7rem;padding-right:1.5rem"></p>
+          <img id="product-popup-image" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:var(--radius-md);display:none;margin-bottom:.7rem">
+          <h4 id="product-popup-title" style="margin:0 0 .3rem"></h4>
+          <p class="muted" id="product-popup-desc" style="margin:0 0 .9rem;font-size:.85rem"></p>
+          <p class="hud-label" id="product-popup-related-label" style="margin:0 0 .5rem;display:none">매장 내 다른 핀</p>
+          <div id="product-popup-related" style="display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem"></div>
+        </div>
+      </div>
+
+      <div class="card" id="annotate-form" style="display:none;margin-top:.8rem">
+        <p class="muted mono" id="annotate-coord" style="margin:0 0 .6rem"></p>
+        <label>제목</label>
+        <input id="annotate-title" placeholder="예: A매대 — 신상 의류">
+        <label>설명 (선택)</label>
+        <input id="annotate-desc" placeholder="예: 10월 신상 라인업, 할인 20%">
+        <label>사진 (선택)</label>
+        <input type="file" id="annotate-image" accept=".png,.jpg,.jpeg,.webp">
+        <p class="muted" style="margin:.3rem 0 0">사진을 올리면 핀이 원형 사진 뱃지로 보입니다.</p>
+        <div style="display:flex;gap:.5rem;margin-top:1rem">
+          <button id="btn-annotate-save">이 위치에 저장</button>
+          <button id="btn-annotate-cancel" style="background:var(--text-muted,#6b6560)">취소</button>
+        </div>
+      </div>
+
+      <h3 style="margin-top:1.5rem">등록된 위치 정보</h3>
+      <div id="annotation-list"></div>
     `;
-    const container = document.getElementById("view-3d");
+
+    // 스크롤 투어 씬: mesh가 있으면 mesh, 없으면 점군으로 1회 구성
+    const tourBuild = data.has_mesh ? buildMeshObject(data.mesh_vertices, data.mesh_faces, data.mesh_uvs, data.texture_url) : buildPointCloudObject(data.points);
+    setupScrollTour(
+      document.getElementById("scroll-canvas"),
+      document.getElementById("scroll-rig"),
+      document.getElementById("scroll-overlay"),
+      document.getElementById("scroll-progress-fill"),
+      tourBuild.object, tourBuild.cx, tourBuild.cy, tourBuild.cz, tourBuild.maxDist,
+      "#1d1b18"
+    );
+
+    // 자유 탐색(둘러보기) 뷰어
+    const freeContainer = document.getElementById("view-3d");
     let showingMesh = data.has_mesh;
-    const draw = () => showingMesh && data.has_mesh
-      ? renderMesh(container, data.mesh_vertices, data.mesh_faces)
-      : renderPointCloud(container, data.points);
-    draw();
-    if (data.has_mesh) {
+    const drawFree = () => renderFree(freeContainer, data, showingMesh);
+    drawFree();
+    freeContainer.querySelector("canvas").addEventListener("click", onFreeCanvasClick);
+    renderVenueTrendWidget(data.venue_stats);
+
+    if (data.has_mesh && hasPoints) {
       document.getElementById("toggle-view").onclick = (e) => {
         showingMesh = !showingMesh;
         e.target.textContent = showingMesh ? "점군 보기로 전환" : "면(메시) 보기로 전환";
-        draw();
+        drawFree();
+        freeContainer.querySelector("canvas").addEventListener("click", onFreeCanvasClick);
       };
     }
+
+    const annotateToggleBtn = document.getElementById("btn-annotate-toggle");
+    if (annotateToggleBtn) annotateToggleBtn.onclick = toggleAnnotateMode;
+    document.getElementById("btn-annotate-save").onclick = saveAnnotation;
+    document.getElementById("btn-annotate-cancel").onclick = () => {
+      document.getElementById("annotate-form").style.display = "none";
+    };
+    document.getElementById("product-popup-close").onclick = closeProductPopup;
+
+    const heatmapToggleBtn = document.getElementById("btn-heatmap-toggle");
+    if (heatmapToggleBtn) {
+      heatmapToggleBtn.onclick = () => {
+        heatmapVisible = !heatmapVisible;
+        heatmapToggleBtn.textContent = heatmapVisible ? "바닥 혼잡도 히트맵 숨기기" : "바닥 혼잡도 히트맵 보기";
+        if (heatmapVisible) { showFreeHeatmapPlane(); } else { hideFreeHeatmapPlane(); }
+        const calibPanel = document.getElementById("heatmap-calib-panel");
+        if (calibPanel) calibPanel.style.display = heatmapVisible ? "block" : "none";
+      };
+    }
+    setupHeatmapCalibPanel();
+    renderAnnotationList();
     return;
   }
   if (data.status === "failed") {

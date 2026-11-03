@@ -5,16 +5,26 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
+from flask_login import (
+    LoginManager,
+    current_user,
+    login_required,
+    login_user,
+    logout_user,
+)
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
-from models import Booth, Layout, ScanSession, SimResult, SimRun, Venue, db
-from scan_reconstruct import generate_mesh, reconstruct
+from models import Booth, Layout, ScanAnnotation, ScanSession, SimResult, SimRun, User, Venue, db
+from roomplan_import import RoomPlanImportError, roomplan_to_mesh
+from scan_reconstruct import ReconstructionError, load_mesh_file, reconstruct_colmap_multi
 from simulation import run_simulation
 from tiled_import import LayoutImportError, parse_layout_json
 
 ALLOWED_IMAGE_EXT = {"png", "jpg", "jpeg", "webp"}
 ALLOWED_VIDEO_EXT = {"mp4", "mov", "webm", "m4v"}
+ALLOWED_MESH_FILE_EXT = {"obj", "ply", "glb", "gltf", "stl"}
 
 
 def now():
@@ -39,6 +49,10 @@ def create_app(database_uri=None):
     os.makedirs(upload_dir, exist_ok=True)
     scan_video_dir = os.path.join(app.instance_path, "scan_videos")
     os.makedirs(scan_video_dir, exist_ok=True)
+    scan_roomplan_dir = os.path.join(app.instance_path, "scan_roomplan")
+    os.makedirs(scan_roomplan_dir, exist_ok=True)
+    scan_mesh_file_dir = os.path.join(app.instance_path, "scan_mesh_files")
+    os.makedirs(scan_mesh_file_dir, exist_ok=True)
 
     # DATABASE_URL: 대부분의 PaaS(Railway/Render/Fly)가 Postgres를 붙이면 이
     # env var로 접속 문자열을 주입한다. 없으면 로컬 SQLite로 떨어진다.
@@ -49,15 +63,134 @@ def create_app(database_uri=None):
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     db.init_app(app)
 
+    # 세션 쿠키 서명에 쓰인다 — 로그인을 쓰는 이상 필수. 배포 전 반드시
+    # SECRET_KEY 환경변수를 랜덤한 값으로 설정할 것: 이 기본값은 깃허브에
+    # 공개돼 있어서 그대로 배포하면 세션 위조가 가능하다.
+    secret_key = os.environ.get("SECRET_KEY")
+    if not secret_key:
+        secret_key = "dev-only-insecure-key-set-SECRET_KEY-before-deploy"
+        if not app.testing:
+            print("경고: SECRET_KEY 환경변수가 없어 개발용 기본값을 씁니다 — 배포 전 반드시 설정하세요.")
+    app.config["SECRET_KEY"] = secret_key
+    # HTTPS 뒤에 배포하면(대부분의 PaaS 기본값) RODO_HTTPS=1로 켜서 세션
+    # 쿠키가 평문 HTTP로 새지 않게 한다. 로컬 LAN 테스트(HTTP)는 꺼둔 채로
+    # 둬야 로그인 쿠키가 전송된다 — 기본값은 꺼짐.
+    app.config["SESSION_COOKIE_SECURE"] = os.environ.get("RODO_HTTPS") == "1"
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+    login_manager = LoginManager()
+    login_manager.login_view = "login"
+    login_manager.login_message = "먼저 로그인해주세요."
+    login_manager.init_app(app)
+
+    @login_manager.user_loader
+    def load_user(user_id):
+        return db.session.get(User, int(user_id))
+
     with app.app_context():
         db.create_all()
+
+    @app.route("/signup", methods=["GET", "POST"])
+    def signup():
+        if request.method == "GET":
+            return render_template("signup.html", error=None)
+        store_name = request.form.get("store_name", "").strip()
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        if not store_name or not username or len(password) < 8:
+            return render_template(
+                "signup.html",
+                error="매장 이름·아이디를 입력하고, 비밀번호는 8자 이상이어야 합니다.",
+            )
+        if User.query.filter_by(username=username).first():
+            return render_template("signup.html", error="이미 사용 중인 아이디입니다.")
+
+        user = User(store_name=store_name, username=username, password_hash=generate_password_hash(password))
+        db.session.add(user)
+        db.session.commit()
+        login_user(user)
+        return redirect(url_for("index"))
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if request.method == "GET":
+            return render_template("login.html", error=None)
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        user = User.query.filter_by(username=username).first()
+        if not user or not check_password_hash(user.password_hash, password):
+            return render_template("login.html", error="아이디 또는 비밀번호가 올바르지 않습니다.")
+        login_user(user)
+        next_url = request.args.get("next")
+        return redirect(next_url or url_for("index"))
+
+    @app.route("/logout", methods=["POST"])
+    @login_required
+    def logout():
+        logout_user()
+        return redirect(url_for("index"))
 
     @app.route("/")
     def index():
         venues = Venue.query.order_by(Venue.created_at.desc()).all()
         return render_template("index.html", venues=venues)
 
+    @app.route("/world")
+    def world():
+        # 어딧 스크롤 월드 — 팝업스토어 3D 공간지도 몰입형 랜딩(독립 풀스크린).
+        return render_template("world.html")
+
+    @app.route("/platform")
+    @login_required
+    def platform_home():
+        """등록된 모든 매장을 한눈에 보는 현황판. 매장(Venue)마다 가장 최근
+        완료된 배치 시뮬레이션의 혼잡도 히트맵 + 연결된 3D 스캔 개수를
+        보여준다 — "실시간 트래픽"처럼 없는 데이터를 지어내지 않고, 실제로
+        저장된 가장 최근 시뮬레이션/스캔 기록만 쓴다."""
+        venues = Venue.query.order_by(Venue.created_at.desc()).all()
+        cards = []
+        for v in venues:
+            simrun, layout = _latest_done_simrun_for_venue(v)
+            done_simruns = sorted(
+                (sr for l in v.layouts for sr in l.simruns if sr.status == "done" and sr.result),
+                key=lambda sr: sr.created_at,
+            )
+            trend = [sr.result.overall_congestion_score for sr in done_simruns]
+            # 혼잡도 점수는 절대 상한이 없는 원점수(상위 3개 부스 점수 합)라 0~1
+            # 비율처럼 쓸 수 없다 — 카드 안 추이 그래프용으로 이 매장 자체의
+            # 최솟값~최댓값 범위 안에서만 상대적으로 정규화한다.
+            trend_points = []
+            if len(trend) > 1:
+                lo, hi = min(trend), max(trend)
+                span = (hi - lo) or 1
+                trend_points = [
+                    (round(i / (len(trend) - 1) * 100, 1), round(22 - (t - lo) / span * 20, 1))
+                    for i, t in enumerate(trend)
+                ]
+            cards.append({
+                "venue": v,
+                "layout": layout,
+                "scan_count": ScanSession.query.filter_by(venue_id=v.id).count(),
+                "congestion_score": simrun.result.overall_congestion_score if simrun and simrun.result else None,
+                "geometry": _layout_geometry(layout) if layout else None,
+                "heatmap": (
+                    {"cells": json.loads(simrun.result.heatmap_cells_json), "cell_size": simrun.result.cell_size}
+                    if simrun and simrun.result else None
+                ),
+                "trend": trend,
+                "trend_points": trend_points,
+            })
+        return render_template(
+            "platform_home.html",
+            cards=cards,
+            venue_count=len(venues),
+            total_scans=ScanSession.query.count(),
+            total_simruns=SimRun.query.filter_by(status="done").count(),
+        )
+
     @app.route("/layouts/upload", methods=["GET", "POST"])
+    @login_required
     def upload_layout():
         if request.method == "GET":
             return render_template("upload.html", error=None)
@@ -112,9 +245,14 @@ def create_app(database_uri=None):
     def view_layout(layout_id):
         layout = Layout.query.get_or_404(layout_id)
         simruns = SimRun.query.filter_by(layout_id=layout_id).order_by(SimRun.created_at.desc()).all()
-        return render_template("layout.html", layout=layout, venue=layout.venue, booths=layout.booths, simruns=simruns)
+        return render_template(
+            "layout.html",
+            layout=layout, venue=layout.venue, booths=layout.booths, simruns=simruns,
+            geom_json=json.dumps(_layout_geometry(layout), ensure_ascii=False),
+        )
 
     @app.route("/layouts/<int:layout_id>/simruns", methods=["POST"])
+    @login_required
     def create_simrun(layout_id):
         layout = Layout.query.get_or_404(layout_id)
         try:
@@ -190,11 +328,26 @@ def create_app(database_uri=None):
         )
 
     @app.route("/scan")
+    @login_required
     def scan_capture():
         """휴대폰 브라우저로 바로 열어서 카메라로 공간을 촬영하는 페이지."""
-        return render_template("scan.html")
+        venues = Venue.query.order_by(Venue.created_at.desc()).all()
+        return render_template("scan.html", venues=venues)
+
+    def _resolve_venue_id(form):
+        """업로드 폼에서 넘어온 venue_id가 실제로 존재하는 매장인지 확인하고
+        정수로 돌려준다 — 없거나 잘못된 값이면 조용히 None(매장 미연결)."""
+        raw = form.get("venue_id", "").strip()
+        if not raw:
+            return None
+        try:
+            venue_id = int(raw)
+        except ValueError:
+            return None
+        return venue_id if db.session.get(Venue, venue_id) else None
 
     @app.route("/scan/upload", methods=["POST"])
+    @login_required
     def scan_upload():
         video = request.files.get("video")
         name = request.form.get("name", "").strip() or "이름 없는 스캔"
@@ -207,14 +360,168 @@ def create_app(database_uri=None):
         video_filename = f"{uuid.uuid4().hex}.{ext}"
         video.save(os.path.join(scan_video_dir, video_filename))
 
-        scan = ScanSession(name=name, video_filename=video_filename, status="pending")
+        scan = ScanSession(name=name, video_filename=video_filename, status="pending", venue_id=_resolve_venue_id(request.form))
         db.session.add(scan)
         db.session.commit()
 
-        thread = threading.Thread(target=_execute_scan, args=(app, scan.id, scan_video_dir), daemon=True)
+        sources = [{"kind": "video", "path": Path(scan_video_dir) / video_filename}]
+        thread = threading.Thread(target=_execute_scan, args=(app, scan.id, sources), daemon=True)
         thread.start()
 
         return jsonify({"scan_id": scan.id, "redirect": url_for("view_scan", scan_id=scan.id)})
+
+    @app.route("/scan/upload_multi", methods=["POST"])
+    @login_required
+    def scan_upload_multi():
+        """관리자가 같은 공간을 여러 각도에서 찍은 영상/사진 여러 개를 한 번에
+        올린다 — COLMAP이 전부 한 프레임 풀로 합쳐서 하나로 재구성한다."""
+        files = request.files.getlist("files")
+        name = request.form.get("name", "").strip() or "이름 없는 스캔"
+        files = [f for f in files if f and f.filename]
+        if not files:
+            return jsonify({"error": "영상 또는 사진 파일이 없습니다."}), 400
+
+        sources = []
+        saved_filenames = []
+        for f in files:
+            ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
+            if ext in ALLOWED_VIDEO_EXT:
+                kind = "video"
+            elif ext in ALLOWED_IMAGE_EXT:
+                kind = "photo"
+            else:
+                return jsonify({"error": f"지원하지 않는 파일 형식입니다: {f.filename}"}), 400
+            saved_name = f"{uuid.uuid4().hex}.{ext}"
+            f.save(os.path.join(scan_video_dir, saved_name))
+            sources.append({"kind": kind, "path": Path(scan_video_dir) / saved_name})
+            saved_filenames.append(saved_name)
+
+        scan = ScanSession(
+            name=name,
+            video_filename=json.dumps(saved_filenames),
+            status="pending",
+            venue_id=_resolve_venue_id(request.form),
+        )
+        db.session.add(scan)
+        db.session.commit()
+
+        thread = threading.Thread(target=_execute_scan, args=(app, scan.id, sources), daemon=True)
+        thread.start()
+
+        return jsonify({"scan_id": scan.id, "redirect": url_for("view_scan", scan_id=scan.id)})
+
+    @app.route("/scan/upload_roomplan", methods=["POST"])
+    @login_required
+    def scan_upload_roomplan():
+        """아이폰 LiDAR(RoomPlan) 앱이 보내는 실측 벽/문/창 JSON을 받는다.
+        영상 기반 scan_upload와 달리 디바이스가 이미 3D 재구성을 끝낸
+        상태라 백그라운드 스레드 없이 즉시 처리한다."""
+        roomplan_file = request.files.get("roomplan")
+        name = request.form.get("name", "").strip() or "이름 없는 스캔"
+        if not roomplan_file or not roomplan_file.filename:
+            return jsonify({"error": "RoomPlan JSON 파일이 없습니다."}), 400
+
+        try:
+            raw = roomplan_file.read()
+            data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return jsonify({"error": "RoomPlan JSON을 해석할 수 없습니다."}), 400
+
+        json_filename = f"{uuid.uuid4().hex}.json"
+        with open(os.path.join(scan_roomplan_dir, json_filename), "wb") as f:
+            f.write(raw)
+
+        try:
+            verts, faces, stats = roomplan_to_mesh(data)
+        except RoomPlanImportError as e:
+            return jsonify({"error": str(e)}), 400
+
+        scan = ScanSession(
+            name=name,
+            video_filename=json_filename,
+            status="done",
+            point_count=len(verts),
+            camera_count=stats["wall_count"] + stats["opening_count"],
+            mesh_vertices_json=json.dumps(verts),
+            mesh_faces_json=json.dumps(faces),
+            mesh_method="roomplan",
+            venue_id=_resolve_venue_id(request.form),
+            finished_at=now(),
+        )
+        db.session.add(scan)
+        db.session.commit()
+
+        return jsonify({"scan_id": scan.id, "redirect": url_for("view_scan", scan_id=scan.id)})
+
+    @app.route("/scan/upload_file", methods=["POST"])
+    @login_required
+    def scan_upload_file():
+        """Scaniverse 등 기존 3D 스캔 앱이 내보낸 OBJ/PLY/GLB 파일을 받는다.
+        아이폰 LiDAR로 찍었지만 우리 전용 iOS 앱(RoomPlan) 없이, Xcode
+        빌드 없이 바로 테스트할 수 있는 경로 — 파일만 있으면 된다.
+
+        여러 파일(OBJ + MTL + 텍스처 사진)을 같이 받는다 — OBJ의 재질
+        참조(mtllib/map_Kd)가 "원래 파일 이름"을 그대로 쓰기 때문에, 같은
+        폴더에 원본 이름 그대로 저장해야 open3d가 텍스처를 찾아 입힐 수
+        있다. OBJ 하나만 올려도(텍스처 없이) 그대로 동작한다."""
+        files = [f for f in request.files.getlist("files") if f and f.filename]
+        name = request.form.get("name", "").strip() or "이름 없는 스캔"
+        if not files:
+            return jsonify({"error": "3D 파일이 없습니다."}), 400
+
+        main_file = None
+        for f in files:
+            ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
+            if ext in ALLOWED_MESH_FILE_EXT:
+                main_file = f
+                break
+        if main_file is None:
+            return jsonify({"error": "OBJ/PLY/GLB/GLTF/STL 파일이 포함되어 있어야 합니다."}), 400
+
+        upload_id = uuid.uuid4().hex
+        upload_dir = Path(scan_mesh_file_dir) / upload_id
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            f.save(upload_dir / secure_filename(f.filename))
+        main_path = upload_dir / secure_filename(main_file.filename)
+        texture_path = upload_dir / "texture.jpg"
+
+        try:
+            verts, faces, method, point_count, has_texture, uvs = load_mesh_file(main_path, texture_path)
+        except ReconstructionError as e:
+            return jsonify({"error": str(e)}), 400
+
+        scan = ScanSession(
+            name=name,
+            video_filename=f"{upload_id}/{secure_filename(main_file.filename)}",
+            status="done",
+            point_count=point_count,
+            # camera_count 필드를 재사용해 삼각형 개수를 담는다 — 이 경로는
+            # "카메라 위치" 개념이 없다(영상이 아니라 완성된 파일을 받음).
+            # mesh_method에 "file_" 접두사를 붙여 scan_view.html이 영상 기반
+            # 경로와 라벨을 구분할 수 있게 한다.
+            camera_count=len(faces),
+            mesh_vertices_json=json.dumps(verts.tolist()),
+            mesh_faces_json=json.dumps(faces.tolist()),
+            mesh_method=f"file_{method}",
+            texture_filename=f"{upload_id}/texture.jpg" if has_texture else None,
+            mesh_uvs_json=json.dumps(uvs.tolist()) if has_texture else None,
+            venue_id=_resolve_venue_id(request.form),
+            finished_at=now(),
+        )
+        db.session.add(scan)
+        db.session.commit()
+
+        return jsonify({"scan_id": scan.id, "redirect": url_for("view_scan", scan_id=scan.id)})
+
+    @app.route("/scan/<int:scan_id>/texture.jpg")
+    def scan_texture(scan_id):
+        """스캔 메시의 실제 색 텍스처 — 뷰어(로그인 불필요)가 Three.js에서
+        <img>/TextureLoader로 바로 불러다 쓴다."""
+        scan = ScanSession.query.get_or_404(scan_id)
+        if not scan.texture_filename:
+            abort(404)
+        return send_from_directory(scan_mesh_file_dir, scan.texture_filename)
 
     @app.route("/scan/<int:scan_id>")
     def view_scan(scan_id):
@@ -232,16 +539,172 @@ def create_app(database_uri=None):
             "point_count": scan.point_count,
             "camera_count": scan.camera_count,
         }
-        if scan.status == "done" and scan.pointcloud_json:
-            payload["points"] = json.loads(scan.pointcloud_json)
+        if scan.status == "done" and (scan.pointcloud_json or scan.mesh_vertices_json):
+            if scan.pointcloud_json:
+                payload["points"] = json.loads(scan.pointcloud_json)
             payload["has_mesh"] = bool(scan.mesh_vertices_json)
             if scan.mesh_vertices_json:
                 payload["mesh_vertices"] = json.loads(scan.mesh_vertices_json)
                 payload["mesh_faces"] = json.loads(scan.mesh_faces_json)
                 payload["mesh_method"] = scan.mesh_method
+                if scan.texture_filename:
+                    payload["texture_url"] = url_for("scan_texture", scan_id=scan.id)
+                    payload["mesh_uvs"] = json.loads(scan.mesh_uvs_json)
+            payload["annotations"] = [_annotation_json(a) for a in scan.annotations]
+            payload["floor_heatmap"] = _scan_heatmap_payload(scan)
+            payload["venue_stats"] = _scan_venue_stats_payload(scan)
         return jsonify(payload)
 
+    @app.route("/scan/<int:scan_id>/annotations", methods=["POST"])
+    @login_required
+    def create_annotation(scan_id):
+        """관리자가 핀 추가 모드에서 3D 모델을 클릭해 얻은 좌표에 제목/설명/
+        사진(선택)을 붙인다 — 매대·상품 같은 정보를 공간 위치에 매핑하는 용도.
+        사진 업로드 때문에 JSON이 아니라 multipart form으로 받는다."""
+        ScanSession.query.get_or_404(scan_id)
+        title = request.form.get("title", "").strip()
+        if not title:
+            return jsonify({"error": "제목을 입력하세요."}), 400
+        try:
+            x, y, z = float(request.form["x"]), float(request.form["y"]), float(request.form["z"])
+        except (KeyError, ValueError):
+            return jsonify({"error": "좌표가 올바르지 않습니다."}), 400
+
+        image_filename = None
+        image = request.files.get("image")
+        if image and image.filename:
+            ext = image.filename.rsplit(".", 1)[-1].lower() if "." in image.filename else ""
+            if ext not in ALLOWED_IMAGE_EXT:
+                return jsonify({"error": "사진은 png/jpg/jpeg/webp만 지원합니다."}), 400
+            image_filename = f"{uuid.uuid4().hex}_{secure_filename(image.filename)}"
+            image.save(os.path.join(upload_dir, image_filename))
+
+        annotation = ScanAnnotation(
+            scan_id=scan_id, x=x, y=y, z=z,
+            title=title, description=(request.form.get("description") or "").strip() or None,
+            image_filename=image_filename,
+        )
+        db.session.add(annotation)
+        db.session.commit()
+        return jsonify(_annotation_json(annotation))
+
+    @app.route("/scan/<int:scan_id>/annotations/<int:annotation_id>", methods=["DELETE"])
+    @login_required
+    def delete_annotation(scan_id, annotation_id):
+        annotation = ScanAnnotation.query.filter_by(id=annotation_id, scan_id=scan_id).first_or_404()
+        if annotation.image_filename:
+            image_path = os.path.join(upload_dir, annotation.image_filename)
+            if os.path.exists(image_path):
+                os.remove(image_path)
+        db.session.delete(annotation)
+        db.session.commit()
+        return jsonify({"ok": True})
+
+    @app.route("/scan/<int:scan_id>/heatmap_calibration", methods=["POST"])
+    @login_required
+    def save_heatmap_calibration(scan_id):
+        """관리자가 '바닥 히트맵' 뷰어에서 위치/배율/회전을 눈대중으로 맞춘
+        값을 저장한다. 스캔 좌표계와 배치 시뮬레이션 좌표계는 단위도 원점도
+        달라 자동 정렬이 불가능하다 — 이 값은 추정 보정일 뿐이다."""
+        scan = ScanSession.query.get_or_404(scan_id)
+        data = request.get_json(silent=True) or {}
+        try:
+            calib = {
+                "offset_x": float(data.get("offset_x", 0)),
+                "offset_z": float(data.get("offset_z", 0)),
+                "scale": max(0.05, float(data.get("scale", 1))),
+                "rotation_y": float(data.get("rotation_y", 0)),
+            }
+        except (TypeError, ValueError):
+            return jsonify({"error": "값이 올바르지 않습니다."}), 400
+        scan.heatmap_calib_json = json.dumps(calib)
+        db.session.commit()
+        return jsonify(calib)
+
+    def _scan_venue_context(scan):
+        """스캔이 매장에 연결돼 있으면 (매장, 가장 최근 완료 시뮬레이션,
+        그 배치안, 완료된 시뮬레이션 전체) 반환. 연결이 없으면 전부 빈 값."""
+        if not scan.venue_id:
+            return None, None, None, []
+        venue = db.session.get(Venue, scan.venue_id)
+        if not venue:
+            return None, None, None, []
+        simrun, layout = _latest_done_simrun_for_venue(venue)
+        done_simruns = sorted(
+            (sr for l in venue.layouts for sr in l.simruns if sr.status == "done" and sr.result),
+            key=lambda sr: sr.created_at,
+        )
+        return venue, simrun, layout, done_simruns
+
+    def _scan_heatmap_payload(scan):
+        """이 스캔이 매장에 연결돼 있고, 그 매장에 완료된 배치 시뮬레이션이
+        있으면 히트맵/기하 데이터를 돌려준다 — 없으면 None(바닥 히트맵 버튼
+        자체를 숨긴다, 없는 데이터를 지어내지 않는다)."""
+        _venue, simrun, layout, _done = _scan_venue_context(scan)
+        if not simrun or not simrun.result:
+            return None
+        return {
+            "geometry": _layout_geometry(layout),
+            "heatmap": {
+                "cells": json.loads(simrun.result.heatmap_cells_json),
+                "cell_size": simrun.result.cell_size,
+            },
+            "calib": json.loads(scan.heatmap_calib_json) if scan.heatmap_calib_json else None,
+        }
+
+    def _scan_venue_stats_payload(scan):
+        """스캔 뷰어 상단 위젯(방문자 추이 + 평균 체류시간)용 — 전부 실제
+        저장된 시뮬레이션 기록에서 온 값이다. 방문자 수(visitor_count)는
+        시뮬레이션 실행 시 입력한 값, 체류시간은 부스별 avg_dwell_s 평균."""
+        venue, simrun, _layout, done_simruns = _scan_venue_context(scan)
+        if not venue or not done_simruns:
+            return None
+        counts = [sr.visitor_count for sr in done_simruns]
+        trend_points = []
+        if len(counts) > 1:
+            lo, hi = min(counts), max(counts)
+            span = (hi - lo) or 1
+            trend_points = [
+                [round(i / (len(counts) - 1) * 100, 1), round(22 - (c - lo) / span * 20, 1)]
+                for i, c in enumerate(counts)
+            ]
+        avg_dwell = None
+        if simrun and simrun.result:
+            stats = json.loads(simrun.result.booth_stats_json)
+            dwells = [b.get("avg_dwell_s") for b in stats.values() if isinstance(b, dict) and b.get("avg_dwell_s") is not None]
+            if dwells:
+                avg_dwell = round(sum(dwells) / len(dwells), 1)
+        return {
+            "venue_name": venue.name,
+            "visitor_trend": counts,
+            "visitor_trend_points": trend_points,
+            "avg_dwell_s": avg_dwell,
+            "simrun_count": len(done_simruns),
+        }
+
+    def _annotation_json(a):
+        return {
+            "id": a.id, "x": a.x, "y": a.y, "z": a.z,
+            "title": a.title, "description": a.description,
+            "image_url": url_for("static", filename=f"uploads/{a.image_filename}") if a.image_filename else None,
+        }
+
     return app
+
+
+def _latest_done_simrun_for_venue(venue):
+    """매장의 배치안들 중 가장 최근에 '완료'된 시뮬레이션 하나를 찾는다 —
+    플랫폼 홈 카드에 쓸 대표 혼잡도 히트맵용. 여러 배치안(버전)이 있으면
+    배치안 생성일 기준 최신 것부터 본다."""
+    for layout in sorted(venue.layouts, key=lambda l: l.created_at, reverse=True):
+        simrun = (
+            SimRun.query.filter_by(layout_id=layout.id, status="done")
+            .order_by(SimRun.created_at.desc())
+            .first()
+        )
+        if simrun:
+            return simrun, layout
+    return None, None
 
 
 def _layout_geometry(layout):
@@ -294,10 +757,11 @@ def _execute_simrun(app_obj, simrun_id):
             db.session.commit()
 
 
-def _execute_scan(app_obj, scan_id, scan_video_dir):
-    """백그라운드 스레드에서 영상 -> 점군 재구성 실행 (D3와 같은 이유 —
-    HTTP 요청과 동기로 묶지 않는다. 재구성은 영상 길이에 따라 수십 초 걸릴 수
-    있다)."""
+def _execute_scan(app_obj, scan_id, sources):
+    """백그라운드 스레드에서 영상/사진 -> 점군 재구성 실행 (D3와 같은 이유 —
+    HTTP 요청과 동기로 묶지 않는다. 재구성은 소스 양에 따라 수십 초~수 분
+    걸릴 수 있다). sources: [{"kind": "video"|"photo", "path": Path}, ...]
+    — 영상 하나짜리 업로드도 길이 1짜리 리스트로 넘어온다."""
     with app_obj.app_context():
         scan = db.session.get(ScanSession, scan_id)
         if scan is None:
@@ -306,20 +770,14 @@ def _execute_scan(app_obj, scan_id, scan_video_dir):
             scan.status = "running"
             db.session.commit()
 
-            video_path = Path(scan_video_dir) / scan.video_filename
-            cloud, camera_count = reconstruct(video_path)
+            points, camera_count = reconstruct_colmap_multi(sources)
 
-            scan.point_count = len(cloud)
+            # COLMAP sparse 점군은 메싱하지 않는다(scan_reconstruct.py
+            # 모듈 docstring 참고 — 성긴 특징점이라 면으로 이으면 다시
+            # 조각난 모양이 나온다). 점군 그대로 보여준다.
+            scan.point_count = len(points)
             scan.camera_count = camera_count
-            scan.pointcloud_json = json.dumps(cloud.tolist())
-
-            # 메싱은 선택 단계 — 실패하거나 open3d venv가 없으면 점군만으로
-            # 처리한다(generate_mesh가 (None, None, None)을 돌려줌).
-            verts, faces, method = generate_mesh(cloud)
-            if verts is not None:
-                scan.mesh_vertices_json = json.dumps(verts.tolist())
-                scan.mesh_faces_json = json.dumps(faces.tolist())
-                scan.mesh_method = method
+            scan.pointcloud_json = json.dumps(points)
 
             scan.status = "done"
             scan.finished_at = now()

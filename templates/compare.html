@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
+<p class="hud-label" style="margin:0 0 .4rem">A/B LAYOUT COMPARISON</p>
 <h2>배치안 비교</h2>
-<div class="card">
+<div class="card hud-frame" style="margin-top:1rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
   <h3 style="margin:0">{% if more_congested == '동일' %}두 배치안의 혼잡도가 동일합니다{% else %}배치안 {{ more_congested }}가 더 혼잡합니다{% endif %}</h3>
   <div class="stat-row" style="margin-top:1rem">
     <div class="stat"><div class="num">{{ a.result.overall_congestion_score }}</div><div class="label">A — {{ a.layout.name }}</div></div>
@@ -9,7 +12,9 @@
   </div>
 </div>
 
-<div class="card">
+<div class="card hud-frame" style="margin-top:1.25rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
   <h3>혼잡도 3D 지도 (같은 색 스케일, 드래그로 회전·스크롤로 확대)</h3>
   <div style="display:flex; gap:1rem; flex-wrap:wrap">
     <div style="flex:1; min-width:280px">
@@ -23,32 +28,26 @@
   </div>
   <div style="display:flex;align-items:center;gap:.5rem;margin-top:.75rem;font-size:.82rem;color:var(--muted)">
     <span>낮음</span>
-    <div style="flex:1;height:10px;border-radius:5px;background:linear-gradient(to right,#4ade80,#facc15,#dc2626)"></div>
+    <div style="flex:1;height:10px;border-radius:var(--radius-full);background:linear-gradient(to right,#2f6b4f,#b8841a,#c62e2e)"></div>
     <span>혼잡 높음</span>
     <span class="muted" style="margin-left:.5rem">(A/B 공통 스케일)</span>
   </div>
 </div>
 
-<div class="card">
+<div class="card hud-frame" style="margin-top:1.25rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
   <h3>혼잡 구간 상위 5곳</h3>
   <table>
     <tr><th>A — {{ a.layout.name }}</th><th>B — {{ b.layout.name }}</th></tr>
     <tr>
-      <td><ol>{% for r in a_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol></td>
-      <td><ol>{% for r in b_ranking[:5] %}<li>{{ r.name }} ({{ r.congestion_score }})</li>{% endfor %}</ol></td>
+      <td><ol>{% for r in a_ranking[:5] %}<li>{{ r.name }} <span class="mono">({{ r.congestion_score }})</span></li>{% endfor %}</ol></td>
+      <td><ol>{% for r in b_ranking[:5] %}<li>{{ r.name }} <span class="mono">({{ r.congestion_score }})</span></li>{% endfor %}</ol></td>
     </tr>
   </table>
 </div>
 <p class="muted">PDF 내보내기는 PoC 1차에서 범위 밖입니다(D1) — 필요하면 이 화면을 인쇄/스크린샷으로 대체하세요.</p>
 
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
-  }
-}
-</script>
 <script type="module">
 import { render3DVenue } from "{{ url_for('static', filename='heatmap3d.js') }}";
 

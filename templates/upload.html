@@ -1,11 +1,16 @@
 {% extends "base.html" %}
 {% block content %}
+<p class="hud-label" style="margin:0 0 .4rem">NEW LAYOUT</p>
 <h2>배치도 업로드</h2>
 <p class="muted">Tiled 맵 에디터로 만든 맵 JSON(layers 포함), 또는 단순 스키마
 (<code>{"venue":{"name","width","height"}, "entrance":{"x","y"}, "exit":{"x","y"}, "booths":[{"name","x","y","w","h","stay_type"}]}</code>)
 를 올리세요.</p>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
-<form class="card" method="post" enctype="multipart/form-data">
+<form class="card hud-frame" method="post" enctype="multipart/form-data" style="margin-top:1rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
+  <span class="hud-corner hud-corner-bl"></span>
+  <span class="hud-corner hud-corner-br"></span>
   <label>행사장 이름</label>
   <input name="venue_name" required>
   <label>배치안 이름</label>

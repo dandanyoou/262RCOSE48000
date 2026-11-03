@@ -1,19 +1,25 @@
 {% extends "base.html" %}
 {% block content %}
+<p class="hud-label" style="margin:0 0 .4rem">A/B LAYOUT COMPARISON</p>
 <h2>배치안 비교</h2>
 <p class="muted">비교할 SimRun ID 두 개를 입력하세요 (각 배치안 페이지에서 완료된 실행의 ID를 확인).</p>
-<form class="card" method="get">
+<form class="card hud-frame" method="get" style="margin-top:1rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
   <label>SimRun A ID</label>
   <input type="number" name="a" required>
   <label>SimRun B ID</label>
   <input type="number" name="b" required>
   <button type="submit">비교하기</button>
 </form>
-<div class="card">
+<div class="card hud-frame" style="margin-top:1.25rem">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
   <h3>등록된 배치안</h3>
-  <ul>
+  {% if not layouts %}<p class="muted">아직 등록된 배치안이 없습니다.</p>{% endif %}
+  <ul style="margin:0;padding-left:1.2rem">
     {% for l in layouts %}
-    <li><a href="{{ url_for('view_layout', layout_id=l.id) }}">{{ l.venue.name }} — {{ l.name }}</a></li>
+    <li style="margin:.3rem 0"><a href="{{ url_for('view_layout', layout_id=l.id) }}">{{ l.venue.name }} — {{ l.name }}</a></li>
     {% endfor %}
   </ul>
 </div>
