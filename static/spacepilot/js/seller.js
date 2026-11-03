@@ -7,7 +7,8 @@ import { THREE, addStudioLights, buildStore, createStage, storeView } from "./mi
 import { buildNav, levelOf, simulate } from "./sim.js";
 import { createHeatOverlay, createVisitors, metricsAt } from "./simview.js";
 import { distToRect } from "./geometry.js";
-import { resultStatus, settingsKey, store, on } from "./store.js";
+import { resultStatus, settingsKey, store, on, runServerSim } from "./store.js";
+import { serverResultSection } from "./serverpanel.js";
 import { $, badge, emptyState, fmtClock, fmtDur, fmtNum, h, icon, reducedMotion, relTime, segmented, toast } from "./ui.js";
 
 const SPEEDS = [
@@ -473,6 +474,7 @@ export function mount(root, params = {}) {
         h("div", { class: "section-head" }, h("h3", { class: "t-h3" }, "구역별 (이 시점까지 누적)"), null),
         h("table", { class: "ztable" }, h("thead", {}, h("tr", {}, h("th", {}, "구역"), h("th", {}, "방문"), h("th", {}, "평균 체류"))), live.zones),
       ),
+      serverResultSection(S.activeLayout),
       h("div", { class: "section" },
         h("p", { class: "t-small" }, "방문객 유형별 행동값(체류·인내 시간)은 실측 근거가 아직 없는 추정치예요. 배치안끼리 상대 비교하는 용도로 보세요."),
       ),
@@ -635,6 +637,7 @@ export function mount(root, params = {}) {
     ui.running = { id, progress: 0 };
     ui.playing = false;
     ui.tab = "result";
+    runServerSim(id);
     renderAll();
     showOverlay("running");
     const settings = structuredClone(S.settings);
@@ -706,7 +709,14 @@ export function mount(root, params = {}) {
   };
   document.addEventListener("keydown", onKey);
   cleanups.push(() => document.removeEventListener("keydown", onKey));
-  cleanups.push(on((topic) => { if (topic === "layout-changed") { renderLeft(); renderStageTop(); } }));
+  cleanups.push(on((topic, slot) => {
+    if (topic === "layout-changed") { renderLeft(); renderStageTop(); }
+    if (topic === "server-sim" && slot === S.activeLayout && ui.tab === "result") {
+      const y = right.scrollTop, py = panelBody.scrollTop;
+      renderRight();
+      right.scrollTop = y; panelBody.scrollTop = py;
+    }
+  }));
   const onResize = () => { const r = currentResult(); if (r?.ok) drawSpark(r); };
   window.addEventListener("resize", onResize);
   cleanups.push(() => window.removeEventListener("resize", onResize));
@@ -727,6 +737,7 @@ export function mount(root, params = {}) {
 
   async function preload() {
     const id = S.activeLayout;
+    if (!S.serverRuns[id]) runServerSim(id);
     ui.running = { id, progress: 0 };
     renderAll();
     const result = await simulate(S.layouts[id], S.settings, { onProgress: (p) => { const b = panelBody.querySelector(".run-bar"); if (b) b.style.width = `${Math.round(p * 100)}%`; const t = panelBody.querySelector(".run-pct"); if (t) t.textContent = `${Math.round(p * 100)}%`; } });

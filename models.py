@@ -52,7 +52,13 @@ class Layout(db.Model):
     # 실제 평면도 이미지(선택) — 업로드하면 3D 바닥에 깔아서 "진짜 이 장소"처럼
     # 보이게 한다. 없으면 추상적인 단색 바닥 + 히트맵만 쓴다.
     floor_image_filename = db.Column(db.String(300), nullable=True)
+    # SpacePilot 디자인(웹 편집기)에서 만든 배치안이면 슬롯("A"/"B")과 편집기
+    # 원본(회전·요소 종류 포함 JSON)을 같이 저장한다. Booth 행은 시뮬레이션용
+    # 축 정렬 근사치라 편집기로 다시 불러올 때는 design_json을 쓴다.
+    slot = db.Column(db.String(10), nullable=True, index=True)
+    design_json = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=now)
+    updated_at = db.Column(db.DateTime, default=now, onupdate=now)
 
     booths = db.relationship("Booth", backref="layout", lazy=True, cascade="all, delete-orphan")
     simruns = db.relationship("SimRun", backref="layout", lazy=True, cascade="all, delete-orphan")

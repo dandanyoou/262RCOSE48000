@@ -262,3 +262,10 @@
   .ed-desktop-note { display: flex !important; }
 }
 .ed-desktop-note { display: none; }
+
+/* 서버 엔진 결과 (serverpanel.js) */
+.srv-section .kv-list { margin-bottom: 8px; }
+.srv-rank { list-style: none; counter-reset: srv; margin: 6px 0 10px; padding: 0; display: grid; gap: 4px; }
+.srv-rank li { counter-increment: srv; display: flex; gap: 8px; font-size: 13px; }
+.srv-rank li::before { content: counter(srv); color: var(--muted); min-width: 1.2em; }
+.srv-rank li > :last-child { margin-left: auto; }

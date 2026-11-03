@@ -1,10 +1,12 @@
 // 영상 기반 공간 스캔 — 촬영 안내 → 영상 선택 → 업로드 → 분석·재구성 → 결과.
-// 이 프로토타입에서는 영상 → 3D 재구성이 연결돼 있지 않아서, 업로드·분석은
-// 진행 상태만 흉내 내고 결과는 "예시 스캔 결과"로 분명히 표시한다.
+// Flask 서버로 열면 실제 영상을 POST /scan/upload로 올리고 GET /scan/<id>.json을
+// 폴링해 재구성된 점군(있으면 메시)을 보여준다. 서버가 없거나 "예시 영상으로
+// 해보기"를 고르면 진행 상태만 흉내 내고 결과는 "예시 스캔 결과"로 분명히 표시한다.
 
 import { h, icon, badge, toast, reducedMotion } from "./ui.js";
 import { store } from "./store.js";
 import { createStage, THREE } from "./miniature.js";
+import { api } from "./api.js";
 
 const ACCEPT = ["mp4", "mov", "webm", "m4v"];
 const MAX_BYTES = 500 * 1024 * 1024;
@@ -45,6 +47,10 @@ export function mount(root) {
   let failDemo = false;
   let analysisFailed = false;
   let stage = null;
+  let scanId = null; // 서버 스캔 세션 id (실제 업로드일 때만)
+  let scanData = null; // GET /scan/<id>.json 결과
+  let scanError = null;
+  const pollSignal = { cancelled: false };
   const timers = new Set();
   const later = (fn, ms) => { const id = setTimeout(() => { timers.delete(id); if (alive) fn(); }, reducedMotion() ? Math.min(ms, 120) : ms); timers.add(id); return id; };
   const clearTimers = () => { for (const id of timers) clearTimeout(id); timers.clear(); };
@@ -114,7 +120,8 @@ export function mount(root) {
   function pick(f) {
     if (file?.url) URL.revokeObjectURL(file.url);
     fileError = validate(f);
-    file = fileError ? null : { name: f.name, size: f.size, url: f instanceof File ? URL.createObjectURL(f) : null, demo: !(f instanceof File) };
+    file = fileError ? null : { name: f.name, size: f.size, url: f instanceof File ? URL.createObjectURL(f) : null, demo: !(f instanceof File), raw: f instanceof File ? f : null };
+    scanId = null; scanData = null; scanError = null;
     go("select");
   }
   function renderSelect() {
@@ -147,13 +154,15 @@ export function mount(root) {
       );
     }
 
-    const failToggle = h("label", { class: "scan-demo-toggle" },
+    const real = isReal();
+    const failToggle = real ? null : h("label", { class: "scan-demo-toggle" },
       h("input", { type: "checkbox", checked: failDemo, onchange: (e) => { failDemo = e.target.checked; } }),
       h("span", {}, "분석 실패 시나리오로 보기 ", badge("데모", "outline")),
     );
 
     body.append(h("section", { class: "panel scan-panel" },
       h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "촬영한 영상을 선택하세요"), h("span", { class: "t-small" }, "MP4 · MOV · WEBM · M4V, 최대 500MB")),
+      api.online ? null : h("p", { class: "t-small scan-offline" }, icon("info", 13), " 서버에 연결되지 않아 업로드한 영상은 분석되지 않고 예시 결과만 보여드려요. ", h("code", {}, "python app.py"), "로 서버를 켜고 열어 주세요."),
       input, drop,
       fileError ? h("div", { class: "alert alert-danger scan-error", role: "alert" }, icon("warning", 16),
         h("div", {}, h("b", {}, fileError.title), h("p", { class: "scan-error-body" }, fileError.body),
@@ -171,7 +180,9 @@ export function mount(root) {
     ));
   }
 
-  // ③ 업로드 (시뮬레이션된 진행 — 실제로는 POST /scan/upload)
+  const isReal = () => api.online && !!file?.raw;
+
+  // ③ 업로드 — 서버가 있으면 실제 POST /scan/upload, 아니면 진행만 흉내
   function renderUpload() {
     const bar = h("span", { style: { width: "0%" } });
     const pctEl = h("span", { class: "num scan-pct" }, "0%");
@@ -182,8 +193,25 @@ export function mount(root) {
       h("p", { class: "t-small scan-fname" }, file.name),
       h("div", { class: "scan-progress-row" }, h("div", { class: "progress scan-progress" }, bar), pctEl),
       sizeEl,
-      h("button", { class: "btn btn-ghost btn-sm", onclick: () => { clearTimers(); toast("업로드를 취소했어요"); go("select"); } }, "취소"),
+      h("button", { class: "btn btn-ghost btn-sm", onclick: () => { clearTimers(); api.abortScanUpload(); toast("업로드를 취소했어요"); go("select"); } }, "취소"),
     ));
+    const show = (p, sent) => {
+      bar.style.width = `${(p * 100).toFixed(1)}%`;
+      pctEl.textContent = `${Math.round(p * 100)}%`;
+      sizeEl.textContent = `${fmtMB(file.size)} 중 ${fmtMB(sent)} 전송`;
+    };
+    if (isReal()) {
+      show(0, 0);
+      const name = file.name.replace(/\.[^.]+$/, "");
+      api.uploadScan(file.raw, name, (p, sent) => alive && show(p, sent))
+        .then((res) => { if (!alive || step !== "upload") return; scanId = res.scan_id; show(1, file.size); later(() => go("analyze"), 250); })
+        .catch((e) => {
+          if (!alive || e.aborted) return;
+          fileError = { title: "업로드하지 못했어요", body: e.message };
+          go("select");
+        });
+      return;
+    }
     const total = Math.min(5200, Math.max(2200, file.size / (40 * 1024 * 1024) * 1000));
     const start = performance.now();
     const tick = () => {
@@ -202,9 +230,10 @@ export function mount(root) {
     analysisFailed = false;
     renderSteps();
     const states = STAGES.map(() => "pending");
+    const real = scanId != null;
     const list = h("ol", { class: "scan-stages" });
     const failBox = h("div");
-    const cancelBtn = h("button", { class: "btn btn-ghost btn-sm", onclick: () => { clearTimers(); toast("분석을 멈췄어요"); go("select"); } }, "분석 취소");
+    const cancelBtn = h("button", { class: "btn btn-ghost btn-sm", onclick: () => { clearTimers(); pollSignal.cancelled = true; toast(real ? "화면을 닫았어요. 서버에서는 분석이 계속돼요." : "분석을 멈췄어요"); go("select"); } }, real ? "기다리지 않기" : "분석 취소");
     const draw = () => list.replaceChildren(...STAGES.map((s, i) => {
       const st = states[i];
       const mark = st === "done" ? icon("check", 14) : st === "running" ? h("span", { class: "spinner" }) : st === "fail" ? icon("x", 14) : h("span", { class: "scan-stage-num" }, String(i + 1));
@@ -217,10 +246,60 @@ export function mount(root) {
     }));
     draw();
     body.append(h("section", { class: "panel scan-panel", "aria-live": "polite" },
-      h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "공간을 분석하고 있어요"), h("span", { class: "t-small" }, "보통 1~3분 걸려요 (데모는 몇 초)")),
+      h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "공간을 분석하고 있어요"), h("span", { class: "t-small" }, real ? `스캔 #${scanId} · 영상 길이에 따라 수십 초~몇 분 걸려요` : "보통 1~3분 걸려요 (데모는 몇 초)")),
       list, failBox,
       h("div", { class: "scan-actions" }, cancelBtn),
     ));
+    const showFail = (title, msg) => {
+      analysisFailed = true;
+      draw();
+      renderSteps();
+      cancelBtn.remove();
+      failBox.replaceChildren(h("div", { class: "alert alert-danger scan-error", role: "alert" }, icon("warning", 16),
+        h("div", {},
+          h("b", {}, title),
+          h("p", { class: "scan-error-body" }, msg),
+          h("p", { class: "t-small scan-tips-head" }, "다시 찍을 때 이렇게 해 보세요"),
+          h("ul", { class: "scan-retry-tips" },
+            h("li", {}, "매장 조명을 모두 켜고 밝은 시간대에 찍기"),
+            h("li", {}, "걷는 속도를 절반으로 줄이고, 휴대폰을 두 손으로 잡기"),
+            h("li", {}, "흰 벽만 길게 찍지 말고 진열대·모서리가 함께 보이게 찍기"),
+          ),
+          h("div", { class: "scan-actions" },
+            h("button", { class: "btn btn-secondary btn-sm", onclick: () => { file = null; go("select"); } }, "다른 영상 선택"),
+          ),
+        )));
+    };
+    if (real) {
+      // 서버는 단계별 진행률을 주지 않는다(pending → running → done/failed). running 동안은
+      // 걸린 시간에 맞춰 단계 표시만 앞으로 옮기고, 마지막 단계는 done이 와야 끝난다.
+      pollSignal.cancelled = false;
+      const t0 = performance.now();
+      const advance = (status) => {
+        const secs = (performance.now() - t0) / 1000;
+        const upto = status === "pending" ? 0 : Math.min(STAGES.length - 1, 1 + Math.floor(secs / 8));
+        STAGES.forEach((_, i) => { states[i] = i < upto ? "done" : i === upto ? "running" : "pending"; });
+        draw();
+      };
+      advance("pending");
+      api.poll(`/scan/${scanId}.json`, { interval: 1500, signal: pollSignal, onTick: (b) => alive && advance(b.status) })
+        .then((b) => {
+          if (!alive || step !== "analyze") return;
+          if (b.status === "failed") {
+            const i = Math.max(0, states.indexOf("running"));
+            states[i] = "fail";
+            scanError = b.error;
+            showFail("영상에서 공간을 재구성하지 못했어요", b.error || "알 수 없는 오류");
+            return;
+          }
+          states.fill("done");
+          draw();
+          scanData = b;
+          later(() => go("result"), 350);
+        })
+        .catch((e) => { if (alive && !e.aborted) { states[Math.max(0, states.indexOf("running"))] = "fail"; showFail("서버와 연결이 끊겼어요", e.message); } });
+      return;
+    }
     const durations = [1100, 1500, 1400, 1100, 900];
     const run = (i) => {
       if (i >= STAGES.length) { later(() => go("result"), 350); return; }
@@ -260,8 +339,111 @@ export function mount(root) {
     run(0);
   }
 
+  // ⑤ 결과 — 실제 재구성 결과 (서버)
+  function renderRealResult() {
+    const geo = analyzeCloud(scanData.points || []);
+    const stageEl = h("div", { class: "stage scan-3d" });
+    const ratio = geo.ratio; // 세로 / 가로 (점군의 수평 두 축 비율)
+    const mk = (label, key, value, hint) => {
+      const id = `scan-dim-${key}`;
+      const inp = h("input", { id, type: "number", min: 4, max: 60, step: 0.1, value: value.toFixed(1), inputmode: "decimal", "aria-describedby": `${id}-hint` });
+      return { inp, el: h("div", { class: "field scan-dim" },
+        h("label", { class: "field-label", for: id }, label, h("span", { class: "t-tiny num", id: `${id}-hint` }, hint)),
+        h("div", { class: "input-group" }, inp, h("span", { class: "unit" }, "m")),
+      ) };
+    };
+    const w0 = 10;
+    const wIn = mk("가로 (긴 벽) 실측", "w", w0, "줄자로 잰 값을 넣어 주세요");
+    const hIn = mk("세로", "h", Math.min(60, Math.max(4, w0 * ratio)), `점군 비율 1 : ${ratio.toFixed(2)}로 자동 계산`);
+    let heightTouched = false;
+    hIn.inp.addEventListener("input", () => { heightTouched = true; });
+    wIn.inp.addEventListener("input", () => {
+      const w = parseFloat(wIn.inp.value);
+      if (!heightTouched && w > 0) hIn.inp.value = Math.min(60, Math.max(4, w * ratio)).toFixed(1);
+    });
+    const dimErr = h("p", { class: "scan-dim-err", role: "alert" });
+    const meshLabel = { poisson: "Poisson 표면", ball_pivoting: "Ball-pivoting 표면" }[scanData.mesh_method] || null;
+    body.append(
+      h("div", { class: "alert alert-info scan-demo-banner", role: "note" }, icon("info", 17),
+        h("div", {}, h("b", {}, `업로드한 영상(${file?.name || scanData.name})으로 서버에서 재구성한 결과예요.`), " 휴대폰 영상 한 대로 만든 점군에는 실제 축척이 없어서, 치수는 아래에서 실측값으로 맞춰 주세요.")),
+      h("div", { class: "scan-result" },
+        h("section", { class: "panel scan-viewer" },
+          h("div", { class: "scan-viewer-head" },
+            h("div", {}, h("h2", { class: "t-h2" }, "재구성된 공간"), h("p", { class: "t-small" }, "드래그해서 돌리고, 스크롤해서 확대해요")),
+            badge(`스캔 #${scanData.id}`, "outline", "info"),
+          ),
+          stageEl,
+          h("div", { class: "scan-legend t-tiny" },
+            h("span", {}, h("i", { class: "scan-sw scan-sw-pt" }), "인식된 점 (높이별 색)"),
+            meshLabel ? h("span", {}, h("i", { class: "scan-sw scan-sw-floor" }), meshLabel) : null,
+            h("span", {}, "세로축은 점이 가장 얇게 퍼진 방향으로 추정했어요"),
+          ),
+        ),
+        h("aside", { class: "panel scan-side" },
+          h("section", { class: "section" },
+            h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "치수 확인"), badge("실측 필요", "warn", "warning")),
+            h("p", { class: "t-small scan-side-lead" }, "점군에서 바닥 가로·세로 비율만 알 수 있어요. 긴 벽 길이를 재서 넣으면 세로를 비율로 맞춰 드려요."),
+            wIn.el, hIn.el, dimErr,
+          ),
+          h("section", { class: "section" },
+            h("dl", { class: "kv-list" },
+              h("div", { class: "kv" }, h("dt", {}, "인식된 점"), h("dd", { class: "num" }, `${(scanData.point_count || 0).toLocaleString()}개`)),
+              h("div", { class: "kv" }, h("dt", {}, "복원된 카메라 위치"), h("dd", { class: "num" }, `${scanData.camera_count ?? "-"}개`)),
+              h("div", { class: "kv" }, h("dt", {}, "표면(메시)"), h("dd", {}, meshLabel || "없음 · 점군만")),
+            ),
+            (scanData.point_count || 0) < 2000 ? h("p", { class: "t-small scan-warn-inline" }, icon("warning", 13), " 점이 적어 형태가 부정확할 수 있어요. 더 천천히, 밝게 다시 찍어 보세요.") : null,
+          ),
+          h("section", { class: "section scan-side-actions" },
+            h("button", { class: "btn btn-primary btn-block", onclick: () => {
+              const w = parseFloat(wIn.inp.value), hh = parseFloat(hIn.inp.value);
+              const bad = [[w, wIn.inp], [hh, hIn.inp]].filter(([v]) => !(v >= 4 && v <= 60));
+              for (const i of [wIn.inp, hIn.inp]) i.removeAttribute("aria-invalid");
+              if (bad.length) {
+                bad.forEach(([, i]) => i.setAttribute("aria-invalid", "true"));
+                dimErr.textContent = "가로·세로는 4m에서 60m 사이로 입력해 주세요.";
+                bad[0][1].focus();
+                return;
+              }
+              store.seller.scan = { width: Math.round(w * 10) / 10, height: Math.round(hh * 10) / 10 };
+              location.hash = "#/seller/editor?fromScan=1";
+            } }, icon("edit", 15), "이 치수로 배치 편집 시작"),
+            h("a", { class: "btn btn-ghost btn-block", href: `/scan/${scanData.id}`, target: "_blank", rel: "noopener" }, "서버 스캔 결과 페이지 열기"),
+            h("button", { class: "btn btn-ghost btn-block", onclick: () => { file = null; go("select"); } }, icon("restart", 14), "다시 스캔"),
+          ),
+        ),
+      ),
+    );
+    requestAnimationFrame(() => alive && step === "result" && buildRealScene(stageEl, geo));
+  }
+
+  function buildRealScene(stageEl, geo) {
+    stage = createStage(stageEl, { fov: 32, position: [17, 19, 25], target: [0, 0, 0], minDistance: 4, maxDistance: 80, maxPolar: 1.45, shadows: false });
+    stage.scene.add(new THREE.HemisphereLight("#ffffff", "#d8d0c4", 1.2));
+    const dir = new THREE.DirectionalLight("#ffffff", 1.1);
+    dir.position.set(8, 14, 6);
+    stage.scene.add(dir);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(geo.positions, 3));
+    g.setAttribute("color", new THREE.Float32BufferAttribute(geo.colors, 3));
+    stage.scene.add(new THREE.Points(g, new THREE.PointsMaterial({ size: 0.08, vertexColors: true, sizeAttenuation: true })));
+    if (scanData.mesh_vertices?.length && scanData.mesh_faces?.length) {
+      const mg = new THREE.BufferGeometry();
+      mg.setAttribute("position", new THREE.Float32BufferAttribute(geo.transform(scanData.mesh_vertices), 3));
+      mg.setIndex(scanData.mesh_faces.flat());
+      mg.computeVertexNormals();
+      stage.scene.add(new THREE.Mesh(mg, new THREE.MeshStandardMaterial({ color: "#c9c2b6", roughness: 0.9, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })));
+    }
+    const { W, D } = geo;
+    const outline = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2], [-W / 2, D / 2]].map(([x, z]) => new THREE.Vector3(x, geo.floor + 0.01, z))), new THREE.LineBasicMaterial({ color: "#4E5BC6", transparent: true, opacity: 0.7 }));
+    stage.scene.add(outline);
+    stage.labels.add("dim-w", h("span", { class: "scan-dim-label num" }, "가로 (실측으로 입력)"), new THREE.Vector3(0, geo.floor + 0.1, D / 2 + 0.9));
+    stage.labels.add("dim-h", h("span", { class: "scan-dim-label num" }, `세로 = 가로 × ${geo.ratio.toFixed(2)}`), new THREE.Vector3(W / 2 + 1.2, geo.floor + 0.1, 0));
+    stage.start();
+  }
+
   // ⑤ 결과 — 예시 점군
   function renderResult() {
+    if (scanData) return renderRealResult();
     const stageEl = h("div", { class: "stage scan-3d" });
     const dimInput = (label, est, err, key) => {
       const id = `scan-dim-${key}`;
@@ -374,10 +556,49 @@ export function mount(root) {
 
   return () => {
     alive = false;
+    pollSignal.cancelled = true;
+    api.abortScanUpload();
     clearTimers();
     disposeStage();
     if (file?.url) URL.revokeObjectURL(file.url);
   };
+}
+
+// 서버 점군([[x,y,z], …])을 화면용으로 정리한다. 축척·방향이 없는 재구성이라
+// ① 중앙값으로 가운데 맞추고 ② 2–98% 범위로 이상치를 무시한 크기를 재고
+// ③ 가장 얇게 퍼진 축을 위(y)로 보고 ④ 긴 수평 축이 18 단위가 되게 늘린다.
+export function analyzeCloud(points) {
+  const n = points.length;
+  if (!n) return { positions: [], colors: [], W: 18, D: 12, ratio: 12 / 18, floor: 0, transform: () => [] };
+  const q = (arr, t) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor(t * (arr.length - 1))))];
+  const axes = [0, 1, 2].map((k) => {
+    const v = points.map((p) => p[k]).sort((a, b) => a - b);
+    return { k, mid: q(v, 0.5), lo: q(v, 0.02), hi: q(v, 0.98), span: q(v, 0.98) - q(v, 0.02) || 1e-6 };
+  });
+  const byspan = [...axes].sort((a, b) => a.span - b.span);
+  const up = byspan[0], short = byspan[1], long = byspan[2];
+  const scale = 18 / long.span;
+  const W = 18, D = short.span * scale;
+  const yLo = (up.lo - up.mid) * scale, yHi = (up.hi - up.mid) * scale;
+  const floor = yLo;
+  const transform = (pts) => {
+    const out = new Array(pts.length * 3);
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      out[i * 3] = (p[long.k] - (long.lo + long.hi) / 2) * scale;
+      out[i * 3 + 1] = (p[up.k] - up.mid) * scale;
+      out[i * 3 + 2] = (p[short.k] - (short.lo + short.hi) / 2) * scale;
+    }
+    return out;
+  };
+  const positions = transform(points);
+  const colors = new Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const t = Math.min(1, Math.max(0, (positions[i * 3 + 1] - yLo) / ((yHi - yLo) || 1)));
+    // 바닥은 따뜻한 회색, 위로 갈수록 남색
+    colors[i * 3] = 0.72 - 0.42 * t; colors[i * 3 + 1] = 0.68 - 0.32 * t; colors[i * 3 + 2] = 0.62 + 0.16 * t;
+  }
+  return { positions, colors, W, D, ratio: D / W, floor, transform };
 }
 
 // 18×12m 매장을 흉내 낸 예시 점군 — 바닥·벽·기둥·창고, 창가와 남서쪽 구석은 일부러 성기게.

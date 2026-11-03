@@ -2,6 +2,7 @@
 // 각 화면 모듈은 mount(root, params) → unmount 함수를 내보낸다.
 
 import { $, $$, h, icon, storage } from "./ui.js";
+import { hydrate, on, store } from "./store.js";
 
 const ROUTES = {
   seller: { load: () => import("./seller.js"), label: "대시보드", mode: "seller" },
@@ -74,5 +75,19 @@ $("#mode-switch").addEventListener("keydown", (e) => {
   other?.focus();
 });
 
+// 상단 상태 표시: 서버에 연결됐는지, 배치안이 저장됐는지.
+const pill = $(".demo-pill");
+function renderSync() {
+  const { state, error } = store.seller.sync;
+  const text = { offline: "서버 미연결 · 데모 데이터", saving: "서버에 저장 중…", saved: "서버 연결됨 · 저장됨", error: "저장 실패" }[state];
+  pill.textContent = text;
+  pill.dataset.sync = state;
+  pill.title = state === "error" ? `서버에 저장하지 못했어요: ${error}` : state === "offline"
+    ? "Flask 서버(python app.py)로 열면 배치안 저장·서버 시뮬레이션·영상 스캔이 실제로 동작해요"
+    : "배치안은 서버 DB에 자동 저장돼요. 구매자 화면의 팝업 정보는 아직 시연용 예시예요";
+}
+on((topic) => topic === "sync" && renderSync());
+renderSync();
+
 window.addEventListener("hashchange", route);
-route();
+hydrate().catch((e) => console.error(e)).finally(route);

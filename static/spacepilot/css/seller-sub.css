@@ -201,3 +201,9 @@
   .scan-actions-right { justify-content: flex-end; }
   .scan-3d { height: 320px; }
 }
+
+/* 서버 엔진 비교 (compare.js) */
+.cmp-server { margin-top: 16px; padding: 16px 18px; }
+.cmp-server-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px; }
+.cmp-server-cols .section { padding: 0; border: 0; }
+@media (max-width: 900px) { .cmp-server-cols { grid-template-columns: 1fr; } }

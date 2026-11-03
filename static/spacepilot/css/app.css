@@ -104,6 +104,9 @@ img { max-width: 100%; display: block; }
 .subnav a[aria-current="page"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px; background: var(--ink); border-radius: 2px; }
 .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
 .demo-pill { font-size: 11.5px; color: var(--muted); border: 1px dashed var(--line-strong); padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+.demo-pill[data-sync="saved"], .demo-pill[data-sync="saving"] { border-style: solid; }
+.demo-pill[data-sync="saved"]::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #5E8B74; margin-right: 6px; vertical-align: 1px; }
+.demo-pill[data-sync="error"] { border-style: solid; color: var(--danger); border-color: currentColor; }
 
 .mode-switch { display: inline-flex; padding: 3px; background: var(--bg-sunk); border-radius: 9px; border: 1px solid var(--line); }
 .mode-switch button {

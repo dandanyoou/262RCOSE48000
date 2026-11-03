@@ -5,7 +5,8 @@ import { ELEMENT_KINDS } from "./data.js";
 import { DOOR_KINDS, ZONE_KINDS, bounds, rectGap, rectsOverlap, toBackendLayout, wallOf } from "./geometry.js";
 import { addStudioLights, buildStore, createStage, storeView } from "./miniature.js";
 import { buildNav } from "./sim.js";
-import { bumpLayout, resultStatus, store } from "./store.js";
+import { bumpLayout, resultStatus, saveNow, store } from "./store.js";
+import { api } from "./api.js";
 import { $, h, icon, segmented, toast } from "./ui.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -64,6 +65,8 @@ export function mount(root, params = {}) {
   const props = h("aside", { class: "ed-props", "aria-label": "선택한 요소 속성" });
   const note = h("div", { class: "alert alert-neutral ed-desktop-note", style: { margin: "10px", display: "none" } }, icon("info", 16), h("span", {}, "배치 편집은 데스크톱에서 할 수 있어요. 여기서는 배치를 확인하고 3D로 볼 수 있어요."));
   root.append(h("div", { class: "ed" }, palette, h("section", { class: "ed-main" }, note, toolbar, canvasWrap, status), props));
+
+  const uploadState = { error: null, highlighted: false };
 
   if (params.fromScan && S.scan) {
     const before = snapshot();
@@ -129,7 +132,11 @@ export function mount(root, params = {}) {
         h("p", { class: "t-small", style: { margin: 0 } }, h("b", { style: { color: "var(--ink)" } }, S.floorImage.name), ` · ${S.floorImage.w}×${S.floorImage.h}px`),
         h("div", { class: "row-gap" },
           h("label", { class: "btn btn-ghost btn-sm", for: "ed-file" }, "바꾸기"),
-          h("button", { class: "btn btn-ghost btn-sm", onclick: () => { S.floorImage = null; renderAll(); } }, "도면 빼기"),
+          h("button", { class: "btn btn-ghost btn-sm", onclick: () => {
+            S.floorImage = null;
+            renderAll();
+            if (api.online) api.removeFloorImage(id).catch((e) => toast(`서버에서 도면을 빼지 못했어요: ${e.message}`, { tone: "danger" }));
+          } }, "도면 빼기"),
         ),
       );
     } else {
@@ -153,7 +160,6 @@ export function mount(root, params = {}) {
     }
     return zone;
   }
-  const uploadState = { error: null, highlighted: false };
 
   async function handleFile(file) {
     if (!file) return;
@@ -184,6 +190,12 @@ export function mount(root, params = {}) {
       S.progress.space = true;
       renderAll();
       toast("도면을 깔았어요. 실측 가로·세로를 입력해 축척을 맞춰 주세요.", { tone: "success" });
+      if (api.online) {
+        saveNow(id)
+          .then(() => api.uploadFloorImage(id, file))
+          .then((row) => { if (S.floorImage?.url === url) S.floorImage.server = row.floor_image_url; })
+          .catch((e) => toast(`도면을 서버에 저장하지 못했어요: ${e.message}`, { tone: "danger" }));
+      }
     };
     img.onerror = () => { URL.revokeObjectURL(url); failUpload("이미지를 열 수 없어요. 파일이 손상됐을 수 있어요."); };
     img.src = url;

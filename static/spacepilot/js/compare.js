@@ -2,7 +2,9 @@
 // 추천은 점수가 아니라 시뮬레이션 수치 차이에서 바로 나오는 변화 설명으로만 보여준다.
 
 import { h, icon, badge, fmtDur, fmtClock, fmtNum, reducedMotion } from "./ui.js";
-import { store, settingsKey, resultStatus, on } from "./store.js";
+import { store, settingsKey, resultStatus, on, runServerSim } from "./store.js";
+import { serverResultSection } from "./serverpanel.js";
+import { api } from "./api.js";
 import { ARRIVAL_OPTIONS, PROJECT } from "./data.js";
 import { createStage, buildStore, addStudioLights, storeView } from "./miniature.js";
 import { simulate, levelOf } from "./sim.js";
@@ -123,7 +125,26 @@ export function mount(root) {
   const grid = h("div", { class: "cmp-views" });
   const recoPanel = h("section", { class: "cmp-reco panel", "aria-live": "polite" });
   const metricsPanel = h("section", { class: "cmp-metrics panel" });
-  root.append(h("div", { class: "cmp" }, head, grid, timebar, h("div", { class: "cmp-body" }, recoPanel, metricsPanel)));
+  const serverPanel = h("section", { class: "cmp-server panel", hidden: !api.online });
+  root.append(h("div", { class: "cmp" }, head, grid, timebar, h("div", { class: "cmp-body" }, recoPanel, metricsPanel), serverPanel));
+
+  function renderServer() {
+    if (!api.online) return;
+    const ra = S.serverRuns.A, rb = S.serverRuns.B;
+    const both = ra?.status === "done" && rb?.status === "done";
+    serverPanel.replaceChildren(
+      h("div", { class: "section-head" },
+        h("h2", { class: "t-h3" }, "서버 엔진으로 비교 (DB 기록)"),
+        both ? h("a", { class: "btn btn-ghost btn-sm", href: `/compare?a=${ra.simrunId}&b=${rb.simrunId}`, target: "_blank", rel: "noopener" }, "히트맵으로 자세히 비교", icon("arrow-right", 14)) : null,
+      ),
+      both ? h("p", { class: "t-small" }, (() => {
+        const a = ra.result.overall_congestion_score, b = rb.result.overall_congestion_score;
+        return a === b ? "두 배치안의 전체 혼잡도 점수가 같아요." : `서버 엔진 기준 ${a < b ? "A" : "B"}안이 덜 붐벼요 (점수가 낮을수록 여유).`;
+      })()) : null,
+      h("div", { class: "cmp-server-cols" }, ...IDS.map((id) => h("div", {}, h("p", { class: "t-overline" }, `${id}안`), serverResultSection(id, { compact: true })))),
+    );
+  }
+  renderServer();
 
   // ── 두 개의 무대 ──
   for (const id of IDS) {
@@ -274,9 +295,14 @@ export function mount(root) {
     renderPanels();
     for (const id of IDS) {
       const st = resultStatus(id);
-      if (st === "fresh" || (st === "stale" && !includeStale)) { attach(id, S.results[id]); continue; }
+      if (st === "fresh" || (st === "stale" && !includeStale)) {
+        if (!S.serverRuns[id] || S.serverRuns[id].status === "failed") runServerSim(id);
+        attach(id, S.results[id]);
+        continue;
+      }
       const layout = S.layouts[id];
       const settings = structuredClone(S.settings);
+      runServerSim(id);
       const result = await simulate(layout, settings, { onProgress: (p) => alive && showProgress(id, p) });
       if (!alive) return;
       S.results[id] = { result, settingsKey: settingsKey(settings), layoutVersion: S.layoutVersion[id] };
@@ -406,7 +432,10 @@ export function mount(root) {
   }
 
   // 다른 화면에서 배치가 바뀌면(편집기) 오래된 결과임을 표시
-  cleanups.push(on((topic) => { if (topic === "layout-changed") refreshStale(); }));
+  cleanups.push(on((topic) => {
+    if (topic === "layout-changed") refreshStale();
+    if (topic === "server-sim") renderServer();
+  }));
 
   for (const id of IDS) if (resultStatus(id) !== "none") attach(id, S.results[id]);
   refreshStale();
