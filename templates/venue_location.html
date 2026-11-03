@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}위치 설정 — {{ venue.name }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  #pick-map .leaflet-tile-pane { filter: invert(1) hue-rotate(185deg) brightness(0.92) contrast(1.05) saturate(0.55); }
+  #pick-map.leaflet-container { background: var(--bg-elevated); }
+  #pick-map .leaflet-control-attribution { background: rgba(10,13,18,.7); color:#777; }
+  #pick-map .leaflet-control-attribution a { color:#999; }
+</style>
+
+<p class="hud-label" style="margin:0 0 .4rem">LOCATION · {{ venue.name }}</p>
+<h2>위치 설정</h2>
+<p class="muted">지도를 클릭해 이 팝업스토어의 위치를 찍으세요. 저장하면 일반 유저의
+<a href="{{ url_for('explore') }}">발견</a> 지도에 핀으로 표시됩니다.</p>
+{% if error %}<div class="error" style="margin:1rem 0">{{ error }}</div>{% endif %}
+
+<form method="post" id="loc-form">
+  <div class="card hud-frame" style="padding:0;overflow:hidden;margin:1rem 0">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
+    <div id="pick-map" style="width:100%;height:420px"></div>
+  </div>
+  <label>주소 (선택)</label>
+  <input name="address" value="{{ venue.address or '' }}" placeholder="예: 서울 성동구 성수동">
+  <input type="hidden" name="lat" id="lat" value="{{ venue.lat if venue.lat is not none else '' }}">
+  <input type="hidden" name="lng" id="lng" value="{{ venue.lng if venue.lng is not none else '' }}">
+  <p class="muted mono" id="coord-label" style="margin:.6rem 0 0"></p>
+  <div style="display:flex;align-items:center;gap:1rem;margin-top:.4rem">
+    <button type="submit">위치 저장</button>
+    <a href="{{ url_for('manage_home') }}" style="color:var(--muted)">취소</a>
+  </div>
+</form>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function () {
+  const hasCoord = {{ 'true' if (venue.lat is not none and venue.lng is not none) else 'false' }};
+  const start = hasCoord ? [{{ venue.lat or 37.5519 }}, {{ venue.lng or 126.9918 }}] : [37.5519, 126.9918];
+  const map = L.map('pick-map').setView(start, hasCoord ? 15 : 11);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap', subdomains: 'abc', maxZoom: 19,
+  }).addTo(map);
+
+  const latEl = document.getElementById('lat');
+  const lngEl = document.getElementById('lng');
+  const label = document.getElementById('coord-label');
+  let marker = null;
+
+  function setPt(latlng) {
+    if (marker) marker.setLatLng(latlng);
+    else marker = L.circleMarker(latlng, { radius: 10, color: '#E8562A', weight: 2, fillColor: '#E8562A', fillOpacity: 0.85 }).addTo(map);
+    latEl.value = (+latlng.lat).toFixed(6);
+    lngEl.value = (+latlng.lng).toFixed(6);
+    label.textContent = `선택됨: ${latEl.value}, ${lngEl.value}`;
+  }
+  if (hasCoord) setPt({ lat: start[0], lng: start[1] });
+  map.on('click', (e) => setPt(e.latlng));
+
+  document.getElementById('loc-form').addEventListener('submit', (e) => {
+    if (!latEl.value || !lngEl.value) { e.preventDefault(); alert('지도를 클릭해 위치를 선택하세요.'); }
+  });
+})();
+</script>
+{% endblock %}

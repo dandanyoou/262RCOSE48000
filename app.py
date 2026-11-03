@@ -419,6 +419,26 @@ def create_app(database_uri=None):
         db.session.commit()
         return jsonify({"id": venue.id, "name": venue.name})
 
+    @app.route("/venues/<int:venue_id>/location", methods=["GET", "POST"])
+    @login_required
+    def venue_location(venue_id):
+        """관리자가 팝업스토어의 서울 위치를 지도 클릭으로 지정한다 — 좌표가
+        있어야 일반 유저 '발견' 지도에 핀으로 뜬다. (인라인 생성한 새 매장은
+        좌표가 비어 있으므로 여기서 찍어줘야 지도에 나타난다.)"""
+        if not current_user.is_admin:
+            return redirect(url_for("explore"))
+        venue = Venue.query.get_or_404(venue_id)
+        if request.method == "POST":
+            try:
+                venue.lat = float(request.form["lat"])
+                venue.lng = float(request.form["lng"])
+            except (KeyError, ValueError):
+                return render_template("venue_location.html", venue=venue, error="지도를 클릭해 위치를 선택하세요.")
+            venue.address = (request.form.get("address") or "").strip() or None
+            db.session.commit()
+            return redirect(url_for("manage_home"))
+        return render_template("venue_location.html", venue=venue, error=None)
+
     @app.route("/scan/upload", methods=["POST"])
     @login_required
     def scan_upload():
