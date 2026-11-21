@@ -182,3 +182,52 @@ class SegmentWeight(db.Model):
     booth_stay_type = db.Column(db.String(20), nullable=False)
     stay_multiplier = db.Column(db.Float, default=1.0)
     evidence_log_count = db.Column(db.Integer, default=0)
+
+
+# ── 게임화 미션 + 행동 분석 ──────────────────────────────────────────────
+# 핵심 제품: 3D 팝업 맵 위 미션을 깔면, 방문자가 게임을 즐기는 과정 자체가
+# '동의된 행동 로그'가 되어 "누가 / 어떤 동선으로 / 어떤 상품에 관심"을 남긴다.
+# 운영자(마케팅사)는 그 데이터를 분석 대시보드로 본다.
+class Mission(db.Model):
+    """3D 맵의 특정 위치(존)에 배치되는 게임 미션. mtype: arrival(도착 인증)·
+    quiz(퀴즈)·experience(상품 체험)·character(숨은 캐릭터)."""
+    id = db.Column(db.Integer, primary_key=True)
+    venue_id = db.Column(db.Integer, db.ForeignKey("venue.id"), nullable=False)
+    scan_id = db.Column(db.Integer, db.ForeignKey("scan_session.id"), nullable=True)
+    mtype = db.Column(db.String(20), nullable=False, default="arrival")
+    title = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text, nullable=True)
+    zone = db.Column(db.String(100), nullable=True)      # 분석 그룹핑용 존 이름
+    product = db.Column(db.String(200), nullable=True)   # 관심 상품 분석용
+    reward = db.Column(db.String(200), nullable=True)
+    x = db.Column(db.Float, nullable=True)
+    y = db.Column(db.Float, nullable=True)
+    z = db.Column(db.Float, nullable=True)
+    created_at = db.Column(db.DateTime, default=now)
+
+    venue = db.relationship("Venue", backref=db.backref("missions", cascade="all, delete-orphan"))
+
+
+class MissionPlay(db.Model):
+    """방문자 한 명의 게임 세션 — 입장 때 받은 세그먼트(연령/성별/동행)."""
+    id = db.Column(db.Integer, primary_key=True)
+    venue_id = db.Column(db.Integer, db.ForeignKey("venue.id"), nullable=False)
+    age_band = db.Column(db.String(10), nullable=True)   # "10s"/"20s"/"30s"/"40s+"
+    gender = db.Column(db.String(10), nullable=True)     # "F"/"M"/"NA"
+    companion = db.Column(db.String(10), nullable=True)  # "solo"/"couple"/"group"
+    started_at = db.Column(db.DateTime, default=now)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+    venue = db.relationship("Venue")
+
+
+class MissionCompletion(db.Model):
+    """한 플레이가 완료한 미션 — seq로 방문 순서(동선)까지 남긴다."""
+    id = db.Column(db.Integer, primary_key=True)
+    play_id = db.Column(db.Integer, db.ForeignKey("mission_play.id"), nullable=False)
+    mission_id = db.Column(db.Integer, db.ForeignKey("mission.id"), nullable=False)
+    seq = db.Column(db.Integer, nullable=False, default=0)
+    completed_at = db.Column(db.DateTime, default=now)
+
+    play = db.relationship("MissionPlay", backref=db.backref("completions", cascade="all, delete-orphan"))
+    mission = db.relationship("Mission")

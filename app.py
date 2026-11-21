@@ -17,7 +17,12 @@ from flask_login import (
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
-from models import Booth, Layout, ScanAnnotation, ScanSession, SimResult, SimRun, User, Venue, db
+from collections import Counter, defaultdict
+
+from models import (
+    Booth, Layout, Mission, MissionCompletion, MissionPlay,
+    ScanAnnotation, ScanSession, SimResult, SimRun, User, Venue, db,
+)
 from roomplan_import import RoomPlanImportError, roomplan_to_mesh
 from scan_reconstruct import ReconstructionError, load_mesh_file, reconstruct_colmap_multi
 from simulation import run_simulation
@@ -192,6 +197,7 @@ def create_app(database_uri=None):
                 "venue": v,
                 "layout": layout,
                 "latest_scan": latest_scan,
+                "missions_on": Mission.query.filter_by(venue_id=v.id).count() > 0,
                 "occupancy": _venue_occupancy(v, simrun),
                 "scan_count": ScanSession.query.filter_by(venue_id=v.id).count(),
                 "congestion_score": simrun.result.overall_congestion_score if simrun and simrun.result else None,
@@ -240,6 +246,150 @@ def create_app(database_uri=None):
             total_scans=ScanSession.query.count(),
             total_simruns=SimRun.query.filter_by(status="done").count(),
         )
+
+    def _mission_analytics(venue):
+        """미션 플레이 로그 → 행동 분석. 게임을 즐긴 과정이 곧 '누가 / 어떤 동선 /
+        어떤 상품에 관심' 데이터가 된다 — 마케팅사에 파는 핵심 산출물."""
+        plays = MissionPlay.query.filter_by(venue_id=venue.id).all()
+        missions = Mission.query.filter_by(venue_id=venue.id).order_by(Mission.id).all()
+        n = len(plays)
+        if n == 0 or not missions:
+            return None
+
+        def dist(attr, labels):
+            c = Counter(getattr(p, attr) or "NA" for p in plays)
+            rows = [{"key": k, "label": labels.get(k, k), "count": v, "pct": round(v / n * 100)}
+                    for k, v in c.most_common()]
+            return rows
+
+        comps = (MissionCompletion.query.join(MissionPlay)
+                 .filter(MissionPlay.venue_id == venue.id).all())
+        per_mission = Counter(c.mission_id for c in comps)
+        comp_by_play = Counter(c.play_id for c in comps)
+        full = sum(1 for p in plays if comp_by_play.get(p.id, 0) >= len(missions))
+
+        interest = sorted(
+            [{"title": m.title, "zone": m.zone, "product": m.product, "mtype": m.mtype,
+              "count": per_mission.get(m.id, 0), "reach": round(per_mission.get(m.id, 0) / n * 100)}
+             for m in missions],
+            key=lambda x: -x["count"],
+        )
+        zone_count = defaultdict(int)
+        for m in missions:
+            zone_count[m.zone or "기타"] += per_mission.get(m.id, 0)
+        hotzones = sorted(
+            [{"zone": z, "count": c, "reach": round(c / n * 100)} for z, c in zone_count.items()],
+            key=lambda x: -x["count"],
+        )
+        # 동선: 미션별 평균 완료 순서(seq) → 존 흐름
+        seq_by_mission = defaultdict(list)
+        for c in comps:
+            seq_by_mission[c.mission_id].append(c.seq)
+        mid_zone = {m.id: m.zone for m in missions}
+        flow = [mid_zone[mid] for mid, seqs in
+                sorted(seq_by_mission.items(), key=lambda kv: sum(kv[1]) / len(kv[1]))]
+
+        return {
+            "plays": n,
+            "completion_rate": round(full / n * 100),
+            "avg_done": round(len(comps) / n, 1),
+            "total_missions": len(missions),
+            "age": dist("age_band", {"10s": "10대", "20s": "20대", "30s": "30대", "40s+": "40대+"}),
+            "gender": dist("gender", {"F": "여성", "M": "남성", "NA": "미입력"}),
+            "companion": dist("companion", {"solo": "혼자", "couple": "커플", "group": "단체"}),
+            "interest": interest,
+            "hotzones": hotzones,
+            "flow": flow,
+        }
+
+    @app.route("/analytics/<int:venue_id>")
+    @login_required
+    def analytics(venue_id):
+        """운영자(마케팅)용 행동 분석 대시보드 — 미션 게임이 모은 데이터."""
+        if not current_user.is_admin:
+            return redirect(url_for("explore"))
+        venue = Venue.query.get_or_404(venue_id)
+        return render_template("analytics.html", venue=venue, a=_mission_analytics(venue))
+
+    # ── 미션 빌더 (관리자) ──────────────────────────────────────────────
+    @app.route("/venues/<int:venue_id>/missions")
+    @login_required
+    def missions_manage(venue_id):
+        if not current_user.is_admin:
+            return redirect(url_for("explore"))
+        venue = Venue.query.get_or_404(venue_id)
+        missions = Mission.query.filter_by(venue_id=venue_id).order_by(Mission.id).all()
+        return render_template("missions.html", venue=venue, missions=missions, error=None)
+
+    @app.route("/venues/<int:venue_id>/missions", methods=["POST"])
+    @login_required
+    def mission_add(venue_id):
+        if not current_user.is_admin:
+            return redirect(url_for("explore"))
+        venue = Venue.query.get_or_404(venue_id)
+        title = (request.form.get("title") or "").strip()
+        if not title:
+            missions = Mission.query.filter_by(venue_id=venue_id).order_by(Mission.id).all()
+            return render_template("missions.html", venue=venue, missions=missions, error="미션 제목을 입력하세요.")
+        scan = (ScanSession.query.filter_by(venue_id=venue_id, status="done")
+                .order_by(ScanSession.id.desc()).first())
+        db.session.add(Mission(
+            venue_id=venue_id, scan_id=scan.id if scan else None,
+            mtype=request.form.get("mtype") or "arrival", title=title,
+            zone=(request.form.get("zone") or "").strip() or None,
+            product=(request.form.get("product") or "").strip() or None,
+            reward=(request.form.get("reward") or "").strip() or None,
+        ))
+        db.session.commit()
+        return redirect(url_for("missions_manage", venue_id=venue_id))
+
+    @app.route("/missions/<int:mission_id>/delete", methods=["POST"])
+    @login_required
+    def mission_delete(mission_id):
+        if not current_user.is_admin:
+            return redirect(url_for("explore"))
+        m = Mission.query.get_or_404(mission_id)
+        vid = m.venue_id
+        db.session.delete(m)
+        db.session.commit()
+        return redirect(url_for("missions_manage", venue_id=vid))
+
+    # ── 방문자 플레이 모드 (게임 → 행동 로그) ──────────────────────────
+    @app.route("/play/<int:venue_id>")
+    @login_required
+    def play(venue_id):
+        venue = Venue.query.get_or_404(venue_id)
+        missions = Mission.query.filter_by(venue_id=venue_id).order_by(Mission.id).all()
+        return render_template("play.html", venue=venue, missions=missions)
+
+    @app.route("/play/<int:venue_id>/start", methods=["POST"])
+    @login_required
+    def play_start(venue_id):
+        Venue.query.get_or_404(venue_id)
+        p = MissionPlay(venue_id=venue_id, age_band=request.form.get("age_band"),
+                        gender=request.form.get("gender"), companion=request.form.get("companion"))
+        db.session.add(p)
+        db.session.commit()
+        return jsonify({"play_id": p.id})
+
+    @app.route("/play/<int:play_id>/complete", methods=["POST"])
+    @login_required
+    def play_complete(play_id):
+        p = MissionPlay.query.get_or_404(play_id)
+        mission_id = request.form.get("mission_id", type=int)
+        m = Mission.query.filter_by(id=mission_id, venue_id=p.venue_id).first()
+        if not m:
+            return jsonify({"error": "미션을 찾을 수 없습니다."}), 400
+        if MissionCompletion.query.filter_by(play_id=p.id, mission_id=m.id).first():
+            return jsonify({"ok": True, "already": True})
+        seq = MissionCompletion.query.filter_by(play_id=p.id).count() + 1
+        db.session.add(MissionCompletion(play_id=p.id, mission_id=m.id, seq=seq))
+        total = Mission.query.filter_by(venue_id=p.venue_id).count()
+        finished = seq >= total
+        if finished:
+            p.finished_at = now()
+        db.session.commit()
+        return jsonify({"ok": True, "done": seq, "total": total, "reward": m.reward, "finished": finished})
 
     @app.route("/layouts/upload", methods=["GET", "POST"])
     @login_required

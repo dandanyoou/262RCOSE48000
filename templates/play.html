@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}미션 플레이 — {{ venue.name }}{% endblock %}
+{% set LABELS = {"arrival":"도착 인증","quiz":"퀴즈","experience":"상품 체험","character":"숨은 캐릭터"} %}
+{% block content %}
+<style>
+  .mission-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:1rem; margin-top:1rem; }
+  .mcard { position:relative; border:1px solid var(--line); border-radius:var(--radius-lg); padding:1.1rem; background:var(--surface-solid); transition:all .25s; }
+  .mcard.locked { opacity:.55; filter:grayscale(.5); }  /* 안개 — 아직 안 깬 미션 */
+  .mcard.done { border-color:var(--primary); box-shadow:0 0 0 1px var(--primary), 0 8px 30px rgba(232,86,42,.25); }
+  .mcard .mtype { font-family:var(--font-mono); font-size:.68rem; letter-spacing:.06em; color:var(--primary); }
+  .mcard h3 { margin:.3rem 0 .2rem; font-size:1.05rem; }
+  .mcard .zone { color:var(--muted); font-size:.82rem; margin:0 0 .8rem; }
+  .mcard .reward { margin-top:.6rem; font-size:.82rem; color:var(--success); font-weight:600; }
+  .mcard .check { position:absolute; top:.8rem; right:.9rem; font-size:1.2rem; opacity:0; transition:opacity .2s; }
+  .mcard.done .check { opacity:1; }
+  .pbar-track { height:12px; border-radius:999px; background:rgba(255,255,255,.08); overflow:hidden; margin:.5rem 0 .3rem; }
+  .pbar-fill { height:100%; width:0; border-radius:999px; background:#E8562A; box-shadow:0 0 10px rgba(232,86,42,.55); transition:width .4s; }
+</style>
+
+<p class="hud-label" style="margin:0 0 .4rem">PLAY · {{ venue.name }}</p>
+
+<!-- 세그먼트 게이트 -->
+<div id="gate" class="card hud-frame" style="max-width:460px">
+  <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+  <h2 style="margin-top:0">{{ venue.name }} 미션 게임 🎮</h2>
+  <p class="muted">몇 가지만 알려주면 바로 시작해요. 미션을 깨면 리워드를 드립니다. (입력 정보는 익명 통계로만 쓰여요.)</p>
+  <label>연령</label>
+  <select id="age"><option value="10s">10대</option><option value="20s" selected>20대</option><option value="30s">30대</option><option value="40s+">40대+</option></select>
+  <label>성별</label>
+  <select id="gender"><option value="F">여성</option><option value="M">남성</option><option value="NA">미입력</option></select>
+  <label>동행</label>
+  <select id="companion"><option value="solo">혼자</option><option value="couple">커플</option><option value="group">단체</option></select>
+  <button id="start-btn">게임 시작 →</button>
+</div>
+
+<!-- 게임 -->
+<div id="game" style="display:none">
+  <div class="card hud-frame">
+    <div style="display:flex;justify-content:space-between;align-items:baseline">
+      <strong id="progress-label">0 / {{ missions|length }} 미션 완료</strong>
+      <span class="hud-label" id="hint">존에 도착하면 "완료"를 눌러 인증하세요</span>
+    </div>
+    <div class="pbar-track"><div class="pbar-fill" id="pbar"></div></div>
+  </div>
+
+  <div class="mission-grid">
+    {% for m in missions %}
+    <div class="mcard locked" data-id="{{ m.id }}" data-reward="{{ m.reward or '' }}">
+      <span class="check">✓</span>
+      <div class="mtype">{{ LABELS.get(m.mtype, m.mtype) }}</div>
+      <h3>{{ m.title }}</h3>
+      <p class="zone">📍 {{ m.zone or '존 미지정' }}</p>
+      <button class="complete-btn" style="margin:0;font-size:.85rem;padding:.5rem 1rem">완료 인증</button>
+      <div class="reward" style="display:none"></div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<!-- 피날레 -->
+<div id="finish" class="card hud-frame" style="display:none;text-align:center;padding:2.5rem 1.5rem">
+  <div style="font-size:3rem">🎉</div>
+  <h2>모든 미션 완료!</h2>
+  <p class="muted">아래 리워드를 현장 데스크에서 교환하세요.</p>
+  <div id="reward-list" style="display:flex;flex-wrap:wrap;gap:.6rem;justify-content:center;margin-top:1rem"></div>
+</div>
+
+<script>
+(function () {
+  const VENUE = {{ venue.id }};
+  const START_URL = "{{ url_for('play_start', venue_id=venue.id) }}";
+  const TOTAL = {{ missions|length }};
+  let playId = null, done = 0;
+
+  const $ = (id) => document.getElementById(id);
+
+  $("start-btn").onclick = async () => {
+    const form = new FormData();
+    form.append("age_band", $("age").value);
+    form.append("gender", $("gender").value);
+    form.append("companion", $("companion").value);
+    const res = await fetch(START_URL, { method: "POST", body: form });
+    const data = await res.json();
+    playId = data.play_id;
+    $("gate").style.display = "none";
+    $("game").style.display = "block";
+    // 첫 미션만 열고 나머지는 안개(순차 공개 — 전 구역 유도)
+    unlockNext();
+  };
+
+  const cards = Array.from(document.querySelectorAll(".mcard"));
+  function unlockNext() {
+    const next = cards.find((c) => c.classList.contains("locked"));
+    if (next) next.classList.remove("locked");
+  }
+
+  cards.forEach((card) => {
+    card.querySelector(".complete-btn").onclick = async () => {
+      if (card.classList.contains("done") || card.classList.contains("locked")) return;
+      const form = new FormData();
+      form.append("mission_id", card.dataset.id);
+      const res = await fetch(`/play/${playId}/complete`, { method: "POST", body: form });
+      const data = await res.json();
+      if (data.error) return;
+      card.classList.add("done");
+      card.querySelector(".complete-btn").style.display = "none";
+      if (card.dataset.reward) {
+        const r = card.querySelector(".reward");
+        r.textContent = "🎁 " + card.dataset.reward;
+        r.style.display = "block";
+      }
+      done = data.done;
+      $("progress-label").textContent = `${done} / ${TOTAL} 미션 완료`;
+      $("pbar").style.width = (done / TOTAL * 100) + "%";
+      unlockNext();
+      if (data.finished) finish();
+    };
+  });
+
+  function finish() {
+    $("hint").textContent = "완주!";
+    const list = $("reward-list");
+    cards.forEach((c) => {
+      if (c.dataset.reward) {
+        const b = document.createElement("span");
+        b.className = "flow-step";
+        b.style.cssText = "font-size:.9rem;padding:.5rem .9rem;border:1px solid var(--primary);border-radius:var(--radius-sm);background:rgba(232,86,42,.1)";
+        b.textContent = "🎁 " + c.dataset.reward;
+        list.appendChild(b);
+      }
+    });
+    $("finish").style.display = "block";
+    $("finish").scrollIntoView({ behavior: "smooth" });
+  }
+})();
+</script>
+{% endblock %}

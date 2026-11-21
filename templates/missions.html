@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}미션 빌더 — {{ venue.name }}{% endblock %}
+{% set LABELS = {"arrival":"도착 인증","quiz":"퀴즈","experience":"상품 체험","character":"숨은 캐릭터"} %}
+{% block content %}
+<p class="hud-label" style="margin:0 0 .4rem">MISSION BUILDER · {{ venue.name }}</p>
+<h2>미션 빌더</h2>
+<p class="muted">3D 팝업 맵에 깔 미션을 만드세요. 방문자가 미션을 깨는 과정이 그대로 행동 데이터가 됩니다.
+&nbsp;·&nbsp; <a href="{{ url_for('play', venue_id=venue.id) }}">플레이 테스트 →</a>
+&nbsp;·&nbsp; <a href="{{ url_for('analytics', venue_id=venue.id) }}">행동 분석 →</a></p>
+
+{% if error %}<div class="error" style="margin:1rem 0">{{ error }}</div>{% endif %}
+
+<div class="card hud-frame" style="margin-top:1rem">
+  <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+  <h3 style="margin-top:0">새 미션 추가</h3>
+  <form method="post">
+    <label>미션 타입</label>
+    <select name="mtype">
+      <option value="arrival">도착 인증 (존 방문)</option>
+      <option value="experience">상품 체험</option>
+      <option value="quiz">퀴즈</option>
+      <option value="character">숨은 캐릭터</option>
+    </select>
+    <label>제목</label>
+    <input name="title" placeholder="예: 나만의 립 컬러 찾기">
+    <div style="display:flex;gap:1rem;flex-wrap:wrap">
+      <div style="flex:1;min-width:160px"><label>존 이름 (분석 그룹)</label><input name="zone" placeholder="예: 립틴트존"></div>
+      <div style="flex:1;min-width:160px"><label>관련 상품 (선택)</label><input name="product" placeholder="예: 벨벳 립틴트"></div>
+    </div>
+    <label>리워드</label>
+    <input name="reward" placeholder="예: 립틴트 미니 / 10% 쿠폰">
+    <button type="submit">＋ 미션 추가</button>
+  </form>
+</div>
+
+<h3 style="margin-top:1.6rem">배치된 미션 ({{ missions|length }})</h3>
+{% for m in missions %}
+<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.9rem 1.2rem">
+  <div>
+    <span class="badge badge-running">{{ LABELS.get(m.mtype, m.mtype) }}</span>
+    <strong style="margin-left:.4rem">{{ m.title }}</strong>
+    <span class="muted"> · {{ m.zone or '존 미지정' }}{% if m.product %} · {{ m.product }}{% endif %}</span>
+    <div class="hud-label" style="margin-top:.3rem">리워드: {{ m.reward or '없음' }}</div>
+  </div>
+  <form method="post" action="{{ url_for('mission_delete', mission_id=m.id) }}">
+    <button type="submit" style="margin:0;background:transparent;border:1px solid var(--line);color:var(--muted);padding:.5rem .9rem;font-size:.82rem">삭제</button>
+  </form>
+</div>
+{% else %}
+<p class="muted">아직 미션이 없습니다. 위에서 추가하세요.</p>
+{% endfor %}
+{% endblock %}

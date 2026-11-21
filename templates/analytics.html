@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}행동 분석 — {{ venue.name }}{% endblock %}
+{% block content %}
+<style>
+  .bar-row { display:flex; align-items:center; gap:.6rem; margin:.4rem 0; }
+  .bar-row .bl { font-size:.85rem; width:88px; flex:none; color:var(--ink); }
+  .bar-track { flex:1; height:12px; border-radius:999px; background:rgba(255,255,255,.08); overflow:hidden; }
+  .bar-fill { height:100%; border-radius:999px; background:#E8562A; box-shadow:0 0 10px rgba(232,86,42,.55); }
+  .bar-row .bv { font-family:var(--font-mono); font-size:.78rem; color:var(--muted); width:62px; text-align:right; flex:none; }
+  .flow-wrap { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin:.6rem 0; }
+  .flow-step { font-size:.85rem; padding:.4rem .7rem; border:1px solid rgba(232,86,42,.4); border-radius:var(--radius-sm); background:rgba(232,86,42,.08); white-space:nowrap; }
+  .flow-arrow { color:var(--primary); font-weight:700; }
+  .rank { font-family:var(--font-mono); color:var(--primary); font-weight:700; width:20px; flex:none; }
+  .zone-dot { width:10px; height:10px; border-radius:50%; flex:none; }
+</style>
+
+<p class="hud-label" style="margin:0 0 .4rem">BEHAVIOR ANALYTICS · {{ venue.name }}</p>
+<h2>누가 · 어떤 동선 · 어떤 상품</h2>
+<p class="muted">미션 게임을 즐긴 방문자의 행동 로그에서 뽑은 분석입니다. 운영자가 "저기 가보세요"라고
+직접 말하지 않아도, 게임을 깨는 과정이 그대로 <strong>동의된 행동 데이터</strong>가 됩니다.</p>
+
+{% if not a %}
+<div class="card" style="margin-top:1rem">아직 플레이 데이터가 없습니다. <a href="{{ url_for('manage_home') }}">미션</a>을 배치하고
+방문자가 플레이하면 여기에 분석이 쌓입니다.</div>
+{% else %}
+
+<div class="stat-row" style="margin:1.3rem 0 1.6rem">
+  <div class="stat"><div class="num">{{ a.plays }}</div><div class="label">방문 플레이</div></div>
+  <div class="stat"><div class="num">{{ a.completion_rate }}%</div><div class="label">전체 완주율</div></div>
+  <div class="stat"><div class="num">{{ a.avg_done }}<span style="font-size:1rem;color:var(--muted)">/{{ a.total_missions }}</span></div><div class="label">평균 미션 완료</div></div>
+</div>
+
+<div class="platform-grid" style="grid-template-columns:repeat(auto-fill,minmax(380px,1fr))">
+
+  <!-- 누가 왔나 -->
+  <div class="card hud-frame">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <h3 style="margin-top:0">누가 왔나</h3>
+    {% for grp, rows in [("연령", a.age), ("성별", a.gender), ("동행", a.companion)] %}
+    <p class="hud-label" style="margin:.8rem 0 .3rem">{{ grp }}</p>
+    {% for r in rows %}
+    <div class="bar-row">
+      <span class="bl">{{ r.label }}</span>
+      <span class="bar-track"><span class="bar-fill" style="width:{{ r.pct }}%"></span></span>
+      <span class="bv">{{ r.pct }}% · {{ r.count }}</span>
+    </div>
+    {% endfor %}
+    {% endfor %}
+  </div>
+
+  <!-- 어떤 동선 -->
+  <div class="card hud-frame">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <h3 style="margin-top:0">어떤 동선으로</h3>
+    <div class="flow-wrap">
+      {% for z in a.flow %}
+      <span class="flow-step">{{ z }}</span>{% if not loop.last %}<span class="flow-arrow">→</span>{% endif %}
+      {% endfor %}
+    </div>
+    <p class="muted" style="font-size:.78rem;margin:.4rem 0 0">평균 완료 순서 기준 동선. 뒤쪽 존일수록 도달 전 이탈이 늘어납니다.</p>
+  </div>
+
+  <!-- 어떤 상품·체험에 관심 -->
+  <div class="card hud-frame" style="grid-column:1/-1">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
+    <h3 style="margin-top:0">어떤 상품·체험에 관심</h3>
+    {% for it in a.interest %}
+    <div class="bar-row">
+      <span class="rank">{{ loop.index }}</span>
+      <span class="bl" style="width:150px">{{ it.product or it.title }}</span>
+      <span class="bar-track"><span class="bar-fill" style="width:{{ it.reach }}%"></span></span>
+      <span class="bv">{{ it.reach }}% · {{ it.count }}명</span>
+    </div>
+    {% endfor %}
+    <p class="muted" style="font-size:.78rem;margin:.6rem 0 0">도달률 = 전체 플레이 중 이 미션을 완료한 비율. 상위 상품이 실제로 관심받은 품목입니다.</p>
+  </div>
+
+  <!-- 핫존 -->
+  <div class="card hud-frame" style="grid-column:1/-1">
+    <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
+    <h3 style="margin-top:0">핫존</h3>
+    {% for z in a.hotzones %}
+    {% set hot = z.reach >= 70 %}
+    {% set warm = z.reach >= 45 and z.reach < 70 %}
+    <div class="bar-row">
+      <span class="zone-dot" style="background:{% if hot %}#dc2626{% elif warm %}#e0a83f{% else %}#3ecf8e{% endif %}"></span>
+      <span class="bl">{{ z.zone }}</span>
+      <span class="bar-track"><span class="bar-fill" style="width:{{ z.reach }}%;background:{% if hot %}#dc2626{% elif warm %}var(--primary){% else %}#3ecf8e{% endif %}"></span></span>
+      <span class="bv">{{ z.reach }}%</span>
+      {% if z.reach < 45 %}<span class="hud-label" style="color:var(--warning);flex:none">저조 — 미션 추가 추천</span>{% endif %}
+    </div>
+    {% endfor %}
+    <p class="muted" style="font-size:.78rem;margin:.6rem 0 0">🔴 붐빔 · 🟠 보통 · 🟢 저조. 저조 존에 미션·리워드를 더하면 방문 분산을 유도할 수 있습니다.</p>
+  </div>
+
+</div>
+{% endif %}
+{% endblock %}

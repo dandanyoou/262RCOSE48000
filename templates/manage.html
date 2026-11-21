@@ -62,6 +62,8 @@
       {% else %}
       <a href="{{ url_for('scan_capture') }}"><button style="margin-top:0">공간 올리기</button></a>
       {% endif %}
+      <a href="{{ url_for('analytics', venue_id=c.venue.id) }}"><button style="margin-top:0">📊 행동 분석</button></a>
+      <a href="{{ url_for('missions_manage', venue_id=c.venue.id) }}"><button style="margin-top:0;background:transparent;color:var(--ink);border:1px solid var(--line)">🎯 미션 빌더</button></a>
       <a href="{{ url_for('venue_location', venue_id=c.venue.id) }}"><button style="margin-top:0;background:transparent;color:var(--ink);border:1px solid var(--line)">📍 위치 {% if c.venue.lat is none %}설정{% else %}수정{% endif %}</button></a>
       {% if c.layout %}<a href="{{ url_for('view_layout', layout_id=c.layout.id) }}"><button style="margin-top:0;background:transparent;color:var(--ink);border:1px solid var(--line)">배치 보기</button></a>{% endif %}
     </div>
