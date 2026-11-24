@@ -24,6 +24,126 @@
 방문자가 플레이하면 여기에 분석이 쌓입니다.</div>
 {% else %}
 
+{% if replay %}
+<style>
+  .rp-layers { display:flex; gap:1rem; font-size:.82rem; color:var(--muted); }
+  .rp-layers label { display:flex; align-items:center; gap:.35rem; margin:0; text-transform:none; letter-spacing:0; font-size:.82rem; color:var(--ink); cursor:pointer; }
+  #floor { width:100%; display:block; background:radial-gradient(circle at 50% 40%, #15191f, #0c0f14); }
+  .rp-timeline { display:flex; align-items:center; gap:1rem; padding:.7rem 1.2rem 1.1rem; }
+  .rp-timeline input[type=range] { flex:1; accent-color:var(--primary); }
+  #rp-play { margin:0; width:40px; height:40px; border-radius:50%; padding:0; font-size:1rem; flex:none; }
+  #rp-time { font-family:var(--font-mono); color:var(--primary); font-weight:700; width:52px; text-align:center; }
+  #rp-speed { width:auto; padding:.4rem .5rem; margin:0; }
+</style>
+<div class="card hud-frame" style="padding:0;overflow:hidden;margin:1rem 0 1.4rem">
+  <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+  <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
+  <div style="padding:1rem 1.2rem .3rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.6rem">
+    <div><h3 style="margin:0">공간 행동 재생</h3><span class="hud-label">하루를 돌려보며 — 누가 어디로, 어디가 붐비는지</span></div>
+    <div class="rp-layers">
+      <label><input type="checkbox" id="L-heat" checked> 혼잡도</label>
+      <label><input type="checkbox" id="L-flow" checked> 동선</label>
+      <label><input type="checkbox" id="L-dots"> 방문자</label>
+    </div>
+  </div>
+  <svg id="floor" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid meet">
+    <g id="g-flow"></g><g id="g-heat"></g><g id="g-dots"></g><g id="g-label"></g>
+  </svg>
+  <div class="rp-timeline">
+    <button id="rp-play" type="button">▶</button>
+    <input type="range" id="rp-scrub" min="0" max="{{ replay.buckets|length - 1 }}" value="0" step="1">
+    <span id="rp-time">--:--</span>
+    <select id="rp-speed"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option></select>
+  </div>
+</div>
+<script>
+(function () {
+  const R = {{ replay | tojson }};
+  const W = 640, H = 360, PAD = 54;
+  const px = (x) => PAD + x * (W - 2 * PAD);
+  const py = (y) => PAD + y * (H - 2 * PAD);
+  const SVG = "http://www.w3.org/2000/svg";
+  const gFlow = document.getElementById("g-flow"), gHeat = document.getElementById("g-heat"),
+        gDots = document.getElementById("g-dots"), gLabel = document.getElementById("g-label");
+  const el = (t, a) => { const n = document.createElementNS(SVG, t); for (const k in a) n.setAttribute(k, a[k]); return n; };
+  const heat = (f) => f < 0.25 ? "#3ecf8e" : f < 0.5 ? "#9acd32" : f < 0.72 ? "#e0a83f" : "#dc2626";
+
+  // 동선(flow) — 정적 레이어. 두께 = 이동량.
+  const maxw = Math.max(1, ...R.flow.map(e => e.w));
+  R.flow.forEach(e => {
+    const a = R.zones[e.from], b = R.zones[e.to];
+    if (!a || !b) return;
+    gFlow.appendChild(el("line", { x1: px(a.x), y1: py(a.y), x2: px(b.x), y2: py(b.y),
+      stroke: "#E8562A", "stroke-width": 1 + e.w / maxw * 7, "stroke-opacity": 0.35, "stroke-linecap": "round" }));
+  });
+  // 존 라벨 + 혼잡 원(동적)
+  const circles = R.zones.map((z, i) => {
+    const c = el("circle", { cx: px(z.x), cy: py(z.y), r: 12, fill: "#3ecf8e", "fill-opacity": 0.85, stroke: "#fff", "stroke-opacity": 0.25 });
+    gHeat.appendChild(c);
+    const t = el("text", { x: px(z.x), y: py(z.y) - 20, fill: "#E8E6E1", "font-size": 12, "text-anchor": "middle", "font-family": "var(--font-body)" });
+    t.textContent = z.name; gLabel.appendChild(t);
+    const n = el("text", { x: px(z.x), y: py(z.y) + 4, fill: "#0c0f14", "font-size": 11, "font-weight": 700, "text-anchor": "middle", "font-family": "var(--font-mono)" });
+    gLabel.appendChild(n);
+    return { c, n };
+  });
+
+  function render(ti) {
+    const row = R.buckets[ti] || [];
+    R.zones.forEach((z, i) => {
+      const cnt = row[i] || 0, f = cnt / R.maxc;
+      const { c, n } = circles[i];
+      c.setAttribute("r", 12 + f * 34);
+      c.setAttribute("fill", heat(f));
+      n.textContent = cnt;
+    });
+    // 방문자 점(옵션)
+    gDots.innerHTML = "";
+    if (document.getElementById("L-dots").checked) {
+      R.zones.forEach((z, i) => {
+        const cnt = row[i] || 0, dots = Math.min(28, Math.round(cnt / R.maxc * 28));
+        for (let d = 0; d < dots; d++) {
+          const ang = Math.random() * 6.28, rad = 14 + Math.random() * (14 + (row[i] / R.maxc) * 30);
+          gDots.appendChild(el("circle", { cx: px(z.x) + Math.cos(ang) * rad, cy: py(z.y) + Math.sin(ang) * rad, r: 2, fill: "#ffd9c7", "fill-opacity": 0.8 }));
+        }
+      });
+    }
+    document.getElementById("rp-time").textContent = R.labels[ti] || "";
+    document.getElementById("rp-scrub").value = ti;
+  }
+
+  const scrub = document.getElementById("rp-scrub");
+  scrub.addEventListener("input", () => render(+scrub.value));
+  document.getElementById("L-heat").addEventListener("change", (e) => gHeat.style.display = e.target.checked ? "" : "none");
+  document.getElementById("L-flow").addEventListener("change", (e) => gFlow.style.display = e.target.checked ? "" : "none");
+  document.getElementById("L-dots").addEventListener("change", () => render(+scrub.value));
+
+  let playing = false, raf = null, acc = 0, last = 0;
+  const playBtn = document.getElementById("rp-play");
+  function loop(ts) {
+    if (!playing) return;
+    if (!last) last = ts;
+    acc += (ts - last) / 1000 * (+document.getElementById("rp-speed").value);
+    last = ts;
+    if (acc >= 0.35) {
+      acc = 0;
+      let t = (+scrub.value + 1);
+      if (t > R.buckets.length - 1) t = 0;
+      render(t);
+    }
+    raf = requestAnimationFrame(loop);
+  }
+  playBtn.addEventListener("click", () => {
+    playing = !playing;
+    playBtn.textContent = playing ? "❚❚" : "▶";
+    last = 0;
+    if (playing) raf = requestAnimationFrame(loop); else cancelAnimationFrame(raf);
+  });
+
+  render(Math.floor(R.buckets.length / 2));  // 한낮에서 시작
+})();
+</script>
+{% endif %}
+
 <div class="stat-row" style="margin:1.3rem 0 1.6rem">
   <div class="stat"><div class="num">{{ a.plays }}</div><div class="label">방문 플레이</div></div>
   <div class="stat"><div class="num">{{ a.completion_rate }}%</div><div class="label">전체 완주율</div></div>

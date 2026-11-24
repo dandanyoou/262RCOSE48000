@@ -3,7 +3,7 @@ import math
 import os
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
@@ -302,6 +302,64 @@ def create_app(database_uri=None):
             "flow": flow,
         }
 
+    def _behavior_replay(venue):
+        """공간 위 '행동 재생'용 시공간 데이터 — 타임라인을 돌리면 존별 체류
+        인원(혼잡도)·존 간 이동(동선)이 바닥 지도 위에서 눈에 보이게 움직인다.
+        미션 완료 시각/순서 로그로부터 재구성한다(보겸 SpacePilot의 레이어+
+        타임라인 방식을 이 데이터에 적용)."""
+        missions = Mission.query.filter_by(venue_id=venue.id).order_by(Mission.id).all()
+        plays = MissionPlay.query.filter_by(venue_id=venue.id).all()
+        comps = (MissionCompletion.query.join(MissionPlay)
+                 .filter(MissionPlay.venue_id == venue.id).all())
+        if not missions or not plays or not comps:
+            return None
+
+        # 존별 평균 위치 → 0..1 바닥 좌표
+        zgroup = defaultdict(lambda: {"xs": [], "zs": []})
+        for m in missions:
+            zgroup[m.zone or "기타"]["xs"].append(m.x if m.x is not None else 0.0)
+            zgroup[m.zone or "기타"]["zs"].append(m.z if m.z is not None else 0.0)
+        allx = [x for g in zgroup.values() for x in g["xs"]]
+        allz = [v for g in zgroup.values() for v in g["zs"]]
+        minx, maxx, minz, maxz = min(allx), max(allx), min(allz), max(allz)
+        nrm = lambda v, lo, hi: round((v - lo) / ((hi - lo) or 1), 3)
+        zones, zone_idx = [], {}
+        for i, (zname, g) in enumerate(zgroup.items()):
+            zone_idx[zname] = i
+            zones.append({"name": zname,
+                          "x": nrm(sum(g["xs"]) / len(g["xs"]), minx, maxx),
+                          "y": nrm(sum(g["zs"]) / len(g["zs"]), minz, maxz)})
+        mid_zone = {m.id: (m.zone or "기타") for m in missions}
+
+        times = [c.completed_at for c in comps if c.completed_at]
+        t0, t1 = min(times), max(times)
+        span = (t1 - t0).total_seconds() or 1.0
+        BUCKETS = 24
+        counts = [[0] * len(zones) for _ in range(BUCKETS)]
+        flow = defaultdict(int)
+        by_play = defaultdict(list)
+        for c in comps:
+            by_play[c.play_id].append(c)
+        for cs in by_play.values():
+            cs = sorted(cs, key=lambda c: c.seq)
+            for k, c in enumerate(cs):
+                zi = zone_idx[mid_zone[c.mission_id]]
+                start = c.completed_at
+                end = cs[k + 1].completed_at if k + 1 < len(cs) else t1
+                b0 = int((start - t0).total_seconds() / span * (BUCKETS - 1))
+                b1 = int((end - t0).total_seconds() / span * (BUCKETS - 1))
+                for b in range(max(0, b0), min(BUCKETS, b1 + 1)):
+                    counts[b][zi] += 1
+                if k + 1 < len(cs):
+                    flow[(zi, zone_idx[mid_zone[cs[k + 1].mission_id]])] += 1
+
+        def hhmm(dt):
+            return f"{(dt.hour + 9) % 24:02d}:{dt.minute:02d}"  # KST 데모
+        labels = [hhmm(t0 + timedelta(seconds=span * b / (BUCKETS - 1))) for b in range(BUCKETS)]
+        maxc = max((max(row) for row in counts if row), default=1) or 1
+        flow_edges = [{"from": a, "to": b, "w": w} for (a, b), w in flow.items()]
+        return {"zones": zones, "buckets": counts, "flow": flow_edges, "labels": labels, "maxc": maxc}
+
     @app.route("/analytics/<int:venue_id>")
     @login_required
     def analytics(venue_id):
@@ -309,7 +367,8 @@ def create_app(database_uri=None):
         if not current_user.is_admin:
             return redirect(url_for("explore"))
         venue = Venue.query.get_or_404(venue_id)
-        return render_template("analytics.html", venue=venue, a=_mission_analytics(venue))
+        return render_template("analytics.html", venue=venue,
+                               a=_mission_analytics(venue), replay=_behavior_replay(venue))
 
     # ── 미션 빌더 (관리자) ──────────────────────────────────────────────
     @app.route("/venues/<int:venue_id>/missions")
