@@ -24,122 +24,181 @@
 방문자가 플레이하면 여기에 분석이 쌓입니다.</div>
 {% else %}
 
-{% if replay %}
+{% if sp %}
 <style>
-  .rp-layers { display:flex; gap:1rem; font-size:.82rem; color:var(--muted); }
-  .rp-layers label { display:flex; align-items:center; gap:.35rem; margin:0; text-transform:none; letter-spacing:0; font-size:.82rem; color:var(--ink); cursor:pointer; }
-  #floor { width:100%; display:block; background:radial-gradient(circle at 50% 40%, #15191f, #0c0f14); }
-  .rp-timeline { display:flex; align-items:center; gap:1rem; padding:.7rem 1.2rem 1.1rem; }
-  .rp-timeline input[type=range] { flex:1; accent-color:var(--primary); }
-  #rp-play { margin:0; width:40px; height:40px; border-radius:50%; padding:0; font-size:1rem; flex:none; }
-  #rp-time { font-family:var(--font-mono); color:var(--primary); font-weight:700; width:52px; text-align:center; }
-  #rp-speed { width:auto; padding:.4rem .5rem; margin:0; }
+  .sp-wrap { position:relative; }
+  #sp-stage { width:100%; height:460px; position:relative; background:radial-gradient(circle at 50% 32%, #171d26, #0a0d12); cursor:grab; }
+  #sp-stage.is-dragging { cursor:grabbing; }
+  #sp-stage .stage-canvas { display:block; width:100%; height:100%; }
+  .stage-labels { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+  .stage-label { position:absolute; top:0; left:0; white-space:nowrap; }
+  .sp-zl { font:600 12px var(--font-body); color:#EFEDE8; background:rgba(10,13,18,.82); border:1px solid rgba(255,255,255,.14);
+    border-radius:8px; padding:.2rem .5rem; box-shadow:0 2px 12px rgba(0,0,0,.45); transition:opacity .2s; }
+  .sp-zl .c { color:var(--primary); font-family:var(--font-mono); font-weight:700; margin-left:.35rem; }
+  .sp-zl.is-culled { opacity:0; }
+  .sp-overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center;
+    padding:1.5rem; background:rgba(10,13,18,.78); color:var(--muted); font-size:.9rem; z-index:5; }
+  .sp-layers { display:flex; gap:1rem; font-size:.82rem; }
+  .sp-layers label { display:flex; align-items:center; gap:.35rem; margin:0; text-transform:none; letter-spacing:0; color:var(--ink); cursor:pointer; }
+  .sp-legend { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem 1rem; padding:.2rem 1.2rem .5rem; font-size:.75rem; color:var(--muted); }
+  .sp-legend .seg { display:inline-flex; align-items:center; gap:.3rem; }
+  .sp-legend .dot { width:9px; height:9px; border-radius:50%; }
+  .sp-timeline { display:flex; align-items:center; gap:1rem; padding:.7rem 1.2rem 1.1rem; }
+  .sp-timeline input[type=range] { flex:1; accent-color:var(--primary); }
+  #sp-play { margin:0; width:40px; height:40px; border-radius:50%; padding:0; font-size:1rem; flex:none; }
+  #sp-time { font-family:var(--font-mono); color:var(--primary); font-weight:700; width:80px; text-align:center; }
+  #sp-speed { width:auto; padding:.4rem .5rem; margin:0; }
 </style>
 <div class="card hud-frame" style="padding:0;overflow:hidden;margin:1rem 0 1.4rem">
   <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
   <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
   <div style="padding:1rem 1.2rem .3rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.6rem">
-    <div><h3 style="margin:0">공간 행동 재생</h3><span class="hud-label">하루를 돌려보며 — 누가 어디로, 어디가 붐비는지</span></div>
-    <div class="rp-layers">
-      <label><input type="checkbox" id="L-heat" checked> 혼잡도</label>
-      <label><input type="checkbox" id="L-flow" checked> 동선</label>
-      <label><input type="checkbox" id="L-dots"> 방문자</label>
+    <div><h3 style="margin:0">공간 행동 재생</h3><span class="hud-label">실제 방문 {{ sp.realPlays }}명 데이터로 재현한 3D 보행 — 누가 어디로, 어디가 붐비는지</span></div>
+    <div class="sp-layers">
+      <label><input type="checkbox" id="sp-L-visitors" checked> 방문자</label>
+      <label><input type="checkbox" id="sp-L-flow"> 동선</label>
+      <label><input type="checkbox" id="sp-L-heat" checked> 혼잡도</label>
     </div>
   </div>
-  <svg id="floor" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid meet">
-    <g id="g-flow"></g><g id="g-heat"></g><g id="g-dots"></g><g id="g-label"></g>
-  </svg>
-  <div class="rp-timeline">
-    <button id="rp-play" type="button">▶</button>
-    <input type="range" id="rp-scrub" min="0" max="{{ replay.buckets|length - 1 }}" value="0" step="1">
-    <span id="rp-time">--:--</span>
-    <select id="rp-speed"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option></select>
+  <div class="sp-legend">
+    <span class="seg"><span class="dot" style="background:#8C8579"></span>둘러보기형</span>
+    <span class="seg"><span class="dot" style="background:#4E5BC6"></span>체험형</span>
+    <span class="seg"><span class="dot" style="background:#5E8B74"></span>구매형</span>
+    <span style="margin-left:auto">드래그로 회전 · 스크롤로 확대 · 존 인기도는 실제 완료 수 기반</span>
+  </div>
+  <div class="sp-wrap">
+    <div id="sp-stage" role="img" aria-label="3D 공간 보행 재생"></div>
+    <div class="sp-overlay" id="sp-overlay">시뮬레이션 계산 중…</div>
+  </div>
+  <div class="sp-timeline">
+    <button id="sp-play" type="button" aria-label="재생/일시정지">▶</button>
+    <input type="range" id="sp-scrub" min="0" max="100" value="0" step="0.5" aria-label="시간 이동">
+    <span id="sp-time">오전 11:00</span>
+    <select id="sp-speed" aria-label="재생 속도"><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option></select>
   </div>
 </div>
-<script>
-(function () {
-  const R = {{ replay | tojson }};
-  const W = 640, H = 360, PAD = 54;
-  const px = (x) => PAD + x * (W - 2 * PAD);
-  const py = (y) => PAD + y * (H - 2 * PAD);
-  const SVG = "http://www.w3.org/2000/svg";
-  const gFlow = document.getElementById("g-flow"), gHeat = document.getElementById("g-heat"),
-        gDots = document.getElementById("g-dots"), gLabel = document.getElementById("g-label");
-  const el = (t, a) => { const n = document.createElementNS(SVG, t); for (const k in a) n.setAttribute(k, a[k]); return n; };
-  const heat = (f) => f < 0.25 ? "#3ecf8e" : f < 0.5 ? "#9acd32" : f < 0.72 ? "#e0a83f" : "#dc2626";
+<script type="module">
+// 보겸 SpacePilot 엔진(static/replay3d/*)을 우리 어딧 미션 데이터로 구동한다.
+// 서버가 넘긴 sp.layout으로 3D 매장을 짓고, sp.settings로 방문 규모·유형 믹스를
+// 정해 보행 시뮬레이션을 돌린 뒤, 타임라인을 따라 방문자가 실제로 걸어다닌다.
+import { addStudioLights, buildStore, createStage, storeView } from "{{ url_for('static', filename='replay3d/miniature.js') }}";
+import { THREE } from "{{ url_for('static', filename='replay3d/miniature.js') }}";
+import { simulate } from "{{ url_for('static', filename='replay3d/sim.js') }}";
+import { createHeatOverlay, createVisitors } from "{{ url_for('static', filename='replay3d/simview.js') }}";
+import { PERSONAS } from "{{ url_for('static', filename='replay3d/data.js') }}";
+import { fmtClock } from "{{ url_for('static', filename='replay3d/ui.js') }}";
 
-  // 동선(flow) — 정적 레이어. 두께 = 이동량.
-  const maxw = Math.max(1, ...R.flow.map(e => e.w));
-  R.flow.forEach(e => {
-    const a = R.zones[e.from], b = R.zones[e.to];
-    if (!a || !b) return;
-    gFlow.appendChild(el("line", { x1: px(a.x), y1: py(a.y), x2: px(b.x), y2: py(b.y),
-      stroke: "#E8562A", "stroke-width": 1 + e.w / maxw * 7, "stroke-opacity": 0.35, "stroke-linecap": "round" }));
-  });
-  // 존 라벨 + 혼잡 원(동적)
-  const circles = R.zones.map((z, i) => {
-    const c = el("circle", { cx: px(z.x), cy: py(z.y), r: 12, fill: "#3ecf8e", "fill-opacity": 0.85, stroke: "#fff", "stroke-opacity": 0.25 });
-    gHeat.appendChild(c);
-    const t = el("text", { x: px(z.x), y: py(z.y) - 20, fill: "#E8E6E1", "font-size": 12, "text-anchor": "middle", "font-family": "var(--font-body)" });
-    t.textContent = z.name; gLabel.appendChild(t);
-    const n = el("text", { x: px(z.x), y: py(z.y) + 4, fill: "#0c0f14", "font-size": 11, "font-weight": 700, "text-anchor": "middle", "font-family": "var(--font-mono)" });
-    gLabel.appendChild(n);
-    return { c, n };
-  });
+const SP = {{ sp | tojson }};
+const layout = SP.layout, settings = SP.settings;
+const $ = (id) => document.getElementById(id);
+const stageEl = $("sp-stage"), overlay = $("sp-overlay");
+const scrub = $("sp-scrub"), playBtn = $("sp-play"), timeEl = $("sp-time"), speedEl = $("sp-speed");
 
-  function render(ti) {
-    const row = R.buckets[ti] || [];
-    R.zones.forEach((z, i) => {
-      const cnt = row[i] || 0, f = cnt / R.maxc;
-      const { c, n } = circles[i];
-      c.setAttribute("r", 12 + f * 34);
-      c.setAttribute("fill", heat(f));
-      n.textContent = cnt;
-    });
-    // 방문자 점(옵션)
-    gDots.innerHTML = "";
-    if (document.getElementById("L-dots").checked) {
-      R.zones.forEach((z, i) => {
-        const cnt = row[i] || 0, dots = Math.min(28, Math.round(cnt / R.maxc * 28));
-        for (let d = 0; d < dots; d++) {
-          const ang = Math.random() * 6.28, rad = 14 + Math.random() * (14 + (row[i] / R.maxc) * 30);
-          gDots.appendChild(el("circle", { cx: px(z.x) + Math.cos(ang) * rad, cy: py(z.y) + Math.sin(ang) * rad, r: 2, fill: "#ffd9c7", "fill-opacity": 0.8 }));
-        }
-      });
-    }
-    document.getElementById("rp-time").textContent = R.labels[ti] || "";
-    document.getElementById("rp-scrub").value = ti;
+const view = storeView(layout.width, layout.height);
+const stage = createStage(stageEl, { fov: 30, position: view.position, target: view.target,
+  minDistance: view.distance * 0.45, maxDistance: view.distance * 1.7, minPolar: 0.3, maxPolar: 1.25, parallax: 0 });
+addStudioLights(stage.scene, Math.max(layout.width, layout.height) * 1.1);
+stage.labels.cull = false;
+try { stage.enablePostFX({ strength: 0.5, radius: 0.6, threshold: 0.86 }); } catch (e) { /* 블룸 미지원 GPU는 기본 렌더 */ }
+
+const model = buildStore(layout, {});
+stage.scene.add(model.root);
+
+// 존 이름 라벨(3D 위 투영) — 재생 중 현재 체류 인원을 함께 보여준다.
+const labelEls = new Map();
+for (const e of layout.elements) {
+  if (e.kind === "fixture" || e.kind === "entrance" || e.kind === "exit") continue;
+  const lab = document.createElement("div");
+  lab.className = "sp-zl";
+  lab.innerHTML = `${e.label}<span class="c"></span>`;
+  const height = e.kind === "photo" ? 2.6 : 1.5;
+  stage.labels.add(e.id, lab, model.toWorld(e.x, e.y, height));
+  labelEls.set(e.id, lab);
+}
+stage.start();
+
+// 동선(flow) 레이어 — 방문자 유형 색으로 지나온 경로를 타임라인만큼 그린다.
+function createFlow(model, result) {
+  const group = new THREE.Group();
+  const off = model.toWorld(0, 0, 0.05);
+  const sample = result.agents.filter((_, i) => i % Math.max(1, Math.round(result.agents.length / 90)) === 0);
+  const lines = sample.map((a) => {
+    const n = a.track.length / 2;
+    const pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { pos[i * 3] = a.track[i * 2] + off.x; pos[i * 3 + 1] = off.y; pos[i * 3 + 2] = a.track[i * 2 + 1] + off.z; }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    g.setDrawRange(0, 0);
+    const line = new THREE.Line(g, new THREE.LineBasicMaterial({ color: PERSONAS[a.persona].color, transparent: true, opacity: 0.55 }));
+    line.frustumCulled = false;
+    group.add(line);
+    return { a, line, n };
+  });
+  model.root.add(group);
+  return {
+    update(t) { const fr = t / result.rec; for (const { a, line, n } of lines) line.geometry.setDrawRange(0, Math.max(0, Math.min(n, Math.floor(fr - a.spawnFrame) + 1))); },
+    set visible(v) { group.visible = v; },
+  };
+}
+
+const SIM_SEC_PER_SEC = 15;
+let result = null, heat = null, visitors = null, flow = null, lastFrame = -1;
+const ui = { playing: false, t: 0, speed: 4, layers: { visitors: true, flow: false, heat: true } };
+
+function applyLayers() {
+  if (visitors) visitors.visible = ui.layers.visitors;
+  if (flow) flow.visible = ui.layers.flow;
+  if (heat) heat.visible = ui.layers.heat;
+}
+function setPlaying(p) { ui.playing = p; playBtn.textContent = p ? "❚❚" : "▶"; }
+
+function updateCounts(f) {
+  const fr = Math.max(0, Math.min(result.frames - 1, f));
+  for (const z of result.zones) {
+    const lab = labelEls.get(z.id); if (!lab) continue;
+    const occ = z.occ[fr] || 0;
+    lab.querySelector(".c").textContent = occ ? occ : "";
   }
-
-  const scrub = document.getElementById("rp-scrub");
-  scrub.addEventListener("input", () => render(+scrub.value));
-  document.getElementById("L-heat").addEventListener("change", (e) => gHeat.style.display = e.target.checked ? "" : "none");
-  document.getElementById("L-flow").addEventListener("change", (e) => gFlow.style.display = e.target.checked ? "" : "none");
-  document.getElementById("L-dots").addEventListener("change", () => render(+scrub.value));
-
-  let playing = false, raf = null, acc = 0, last = 0;
-  const playBtn = document.getElementById("rp-play");
-  function loop(ts) {
-    if (!playing) return;
-    if (!last) last = ts;
-    acc += (ts - last) / 1000 * (+document.getElementById("rp-speed").value);
-    last = ts;
-    if (acc >= 0.35) {
-      acc = 0;
-      let t = (+scrub.value + 1);
-      if (t > R.buckets.length - 1) t = 0;
-      render(t);
-    }
-    raf = requestAnimationFrame(loop);
+}
+function onFrame(dt) {
+  if (!result) return;
+  if (ui.playing) {
+    ui.t += dt * ui.speed * SIM_SEC_PER_SEC;
+    if (ui.t >= result.duration) ui.t = 0;  // 하루를 반복 재생 — 끝에서 빈 매장으로 멈추지 않게
   }
-  playBtn.addEventListener("click", () => {
-    playing = !playing;
-    playBtn.textContent = playing ? "❚❚" : "▶";
-    last = 0;
-    if (playing) raf = requestAnimationFrame(loop); else cancelAnimationFrame(raf);
-  });
+  if (visitors) visitors.update(ui.t);
+  if (flow) flow.update(ui.t);
+  const f = Math.round(ui.t / result.rec);
+  if (f !== lastFrame) { lastFrame = f; if (heat) heat.update(f); updateCounts(f); }
+  scrub.value = result.duration ? (ui.t / result.duration) * 100 : 0;
+  timeEl.textContent = fmtClock(11, ui.t);
+}
+stage.frameHooks.add(onFrame);
 
-  render(Math.floor(R.buckets.length / 2));  // 한낮에서 시작
+playBtn.addEventListener("click", () => { if (result) setPlaying(!ui.playing); });
+scrub.addEventListener("input", () => { if (result) { ui.t = (+scrub.value / 100) * result.duration; setPlaying(false); } });
+speedEl.addEventListener("change", () => { ui.speed = +speedEl.value; });
+for (const k of ["visitors", "flow", "heat"]) {
+  $("sp-L-" + k).addEventListener("change", (e) => { ui.layers[k] = e.target.checked; applyLayers(); });
+}
+
+(async () => {
+  try {
+    result = await simulate(layout, settings, { seed: 7 });
+    if (!result || !result.ok) { overlay.textContent = "이 공간은 아직 보행 재생을 만들 수 없어요 (입구·출구 또는 존 배치를 확인하세요)."; return; }
+    heat = createHeatOverlay(model, result);
+    visitors = createVisitors(model, result);
+    flow = createFlow(model, result);
+    applyLayers();
+    overlay.style.display = "none";
+    // 가장 붐비는 시점에서 시작 — 열자마자 걷는 크라우드가 보인다.
+    const peakF = (result.summary && result.summary.peakInsideFrame) || Math.floor(result.frames * 0.3);
+    ui.t = peakF * result.rec;
+    setPlaying(true);
+  } catch (err) {
+    console.error(err);
+    overlay.textContent = "3D 재생을 불러오지 못했어요: " + ((err && err.message) || err);
+  }
 })();
 </script>
 {% endif %}

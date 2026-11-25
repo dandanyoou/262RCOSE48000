@@ -360,6 +360,80 @@ def create_app(database_uri=None):
         flow_edges = [{"from": a, "to": b, "w": w} for (a, b), w in flow.items()]
         return {"zones": zones, "buckets": counts, "flow": flow_edges, "labels": labels, "maxc": maxc}
 
+    def _spacepilot_payload(venue):
+        """미션 데이터 → 보겸 SpacePilot 엔진이 먹는 {layout, settings}.
+        우리 팝업의 실제 측정값(존 위치·인기도·방문 규모)이 3D 공간 위에서
+        걸어다니는 방문자 크라우드로 재현된다. 엔진은 이 layout으로 매장을
+        짓고, settings로 방문 규모·유형 믹스를 정해 보행 시뮬레이션을 돌린다."""
+        missions = Mission.query.filter_by(venue_id=venue.id).order_by(Mission.id).all()
+        plays = MissionPlay.query.filter_by(venue_id=venue.id).all()
+        comps = (MissionCompletion.query.join(MissionPlay)
+                 .filter(MissionPlay.venue_id == venue.id).all())
+        if not missions or not plays or not comps:
+            return None
+
+        W, H = 18.0, 12.0
+        per_mission = Counter(c.mission_id for c in comps)
+        zgroup = defaultdict(lambda: {"xs": [], "zs": [], "count": 0})
+        for m in missions:
+            g = zgroup[m.zone or "기타"]
+            g["xs"].append(m.x if m.x is not None else 0.0)
+            g["zs"].append(m.z if m.z is not None else 0.0)
+            g["count"] += per_mission.get(m.id, 0)
+        allx = [x for g in zgroup.values() for x in g["xs"]]
+        allz = [v for g in zgroup.values() for v in g["zs"]]
+        minx, maxx, minz, maxz = min(allx), max(allx), min(allz), max(allz)
+        nrm = lambda v, lo, hi: (v - lo) / ((hi - lo) or 1)
+        maxcount = max((g["count"] for g in zgroup.values()), default=1) or 1
+
+        def kind_of(name):
+            s = name or ""
+            if any(k in s for k in ("포토", "photo", "셀카", "거울", "캐릭터")):
+                return "photo"
+            if any(k in s for k in ("굿즈", "판매", "계산", "구매", "결제", "입구", "웰컴", "안내", "데스크", "goods", "pay")):
+                return "counter"
+            return "experience"  # 체험·향수·스킨·립 등 기본
+
+        SIZES = {"photo": (2.4, 1.4), "experience": (3.0, 2.4), "counter": (3.0, 1.0)}
+        # 구조용 문: 아래 벽에 입구/출구
+        elements = [
+            {"id": "sp-ent", "kind": "entrance", "label": "입구", "x": 3.0, "y": 11.55, "w": 2.4, "h": 0.5, "rot": 0},
+            {"id": "sp-exit", "kind": "exit", "label": "출구", "x": 15.0, "y": 11.55, "w": 2.0, "h": 0.5, "rot": 0},
+        ]
+        # 존을 안쪽 사각형에 정규화 위치로 투영
+        x0, x1, y0, y1 = 2.8, 15.2, 2.2, 9.0
+        legend = []
+        for i, (zname, g) in enumerate(zgroup.items()):
+            kind = kind_of(zname)
+            w, h = SIZES[kind]
+            nx = nrm(sum(g["xs"]) / len(g["xs"]), minx, maxx)
+            ny = nrm(sum(g["zs"]) / len(g["zs"]), minz, maxz)
+            cx = round(x0 + nx * (x1 - x0), 2)
+            cy = round(y0 + ny * (y1 - y0), 2)
+            weight = round(0.5 + 1.8 * (g["count"] / maxcount), 2)
+            elements.append({"id": f"sp-z{i}", "kind": kind, "label": zname,
+                             "x": cx, "y": cy, "w": w, "h": h, "rot": 0, "weight": weight})
+            legend.append({"zone": zname, "kind": kind, "count": g["count"], "weight": weight})
+
+        layout = {"id": f"venue-{venue.id}", "name": venue.name, "venueName": venue.name,
+                  "width": W, "height": H, "elements": elements}
+
+        # 방문 규모 + 유형 믹스(측정 기반): 포토↦둘러보기, 체험↦체험형, 판매/계산↦구매형
+        kt = defaultdict(int)
+        for lz in legend:
+            kt[lz["kind"]] += lz["count"]
+        tot = kt["photo"] + kt["experience"] + kt["counter"]
+        if tot == 0:
+            mix = {"browse": 40, "experience": 35, "buy": 25}
+        else:
+            browse = round(kt["photo"] / tot * 100)
+            experience = round(kt["experience"] / tot * 100)
+            buy = max(0, 100 - browse - experience)
+            mix = {"browse": browse, "experience": experience, "buy": buy}
+        visitors = max(30, min(300, len(plays)))
+        settings = {"visitors": visitors, "mix": mix, "arrival": "rush", "durationMin": 60}
+        return {"layout": layout, "settings": settings, "legend": legend, "realPlays": len(plays)}
+
     @app.route("/analytics/<int:venue_id>")
     @login_required
     def analytics(venue_id):
@@ -368,7 +442,8 @@ def create_app(database_uri=None):
             return redirect(url_for("explore"))
         venue = Venue.query.get_or_404(venue_id)
         return render_template("analytics.html", venue=venue,
-                               a=_mission_analytics(venue), replay=_behavior_replay(venue))
+                               a=_mission_analytics(venue), replay=_behavior_replay(venue),
+                               sp=_spacepilot_payload(venue))
 
     # ── 미션 빌더 (관리자) ──────────────────────────────────────────────
     @app.route("/venues/<int:venue_id>/missions")
