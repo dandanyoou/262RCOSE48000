@@ -4,14 +4,59 @@
 <style>
   .bar-row { display:flex; align-items:center; gap:.6rem; margin:.4rem 0; }
   .bar-row .bl { font-size:.85rem; width:88px; flex:none; color:var(--ink); }
-  .bar-track { flex:1; height:12px; border-radius:999px; background:rgba(255,255,255,.08); overflow:hidden; }
-  .bar-fill { height:100%; border-radius:999px; background:#E8562A; box-shadow:0 0 10px rgba(232,86,42,.55); }
+  .bar-track { flex:1; height:14px; border-radius:999px; background:rgba(255,255,255,.1); overflow:hidden; }
+  .bar-fill { height:100%; border-radius:999px; background:#E8562A; }
   .bar-row .bv { font-family:var(--font-mono); font-size:.78rem; color:var(--muted); width:62px; text-align:right; flex:none; }
   .flow-wrap { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin:.6rem 0; }
   .flow-step { font-size:.85rem; padding:.4rem .7rem; border:1px solid rgba(232,86,42,.4); border-radius:var(--radius-sm); background:rgba(232,86,42,.08); white-space:nowrap; }
   .flow-arrow { color:var(--primary); font-weight:700; }
   .rank { font-family:var(--font-mono); color:var(--primary); font-weight:700; width:20px; flex:none; }
   .zone-dot { width:10px; height:10px; border-radius:50%; flex:none; }
+
+  /* 누가 왔나 — 100% 구성 막대 + 범례 (그래프만의 한계를 넘어 '구성'을 보이게) */
+  .who-head { display:flex; align-items:center; gap:.5rem; margin:.2rem 0 1rem; padding:.6rem .8rem;
+    background:rgba(232,86,42,.1); border:1px solid rgba(232,86,42,.35); border-radius:var(--radius-md); }
+  .who-head .k { font-size:.72rem; letter-spacing:.04em; color:var(--muted); text-transform:uppercase; }
+  .who-head .v { font-weight:600; color:var(--ink); }
+  .seg-group { margin:.9rem 0 0; }
+  .seg-group > .lbl { font-size:.72rem; letter-spacing:.04em; color:var(--muted); text-transform:uppercase; margin-bottom:.35rem; }
+  .seg-bar { display:flex; height:26px; border-radius:var(--radius-md); overflow:hidden; background:rgba(255,255,255,.06); }
+  .seg-bar > span { display:flex; align-items:center; justify-content:center; gap:.3rem; min-width:0; overflow:hidden;
+    white-space:nowrap; font-family:var(--font-mono); font-size:.74rem; font-weight:600; color:#fff; border-right:1px solid rgba(13,13,11,.5); }
+  .seg-bar > span:last-child { border-right:0; }
+  .seg-bar > span small { font-weight:500; opacity:.85; font-family:var(--font-body); }
+  .seg-legend { display:flex; flex-wrap:wrap; gap:.3rem .9rem; margin:.4rem 0 0; font-size:.74rem; color:var(--muted); }
+  .seg-legend span { display:inline-flex; align-items:center; gap:.3rem; }
+  .seg-legend i { width:10px; height:10px; border-radius:2px; display:inline-block; }
+
+  /* 어떤 동선으로 — 최적 동선(정류장) + 많이 이동한 구간 */
+  .route { display:flex; flex-wrap:wrap; align-items:stretch; gap:.35rem; margin:.5rem 0 .2rem; }
+  .stop { display:flex; flex-direction:column; gap:.15rem; padding:.5rem .7rem; border-radius:var(--radius-md);
+    background:var(--surface-solid); border:1px solid var(--line); min-width:92px; }
+  .stop .no { font-family:var(--font-mono); font-size:.7rem; color:var(--primary); font-weight:700; }
+  .stop .zn { font-size:.88rem; color:var(--ink); font-weight:600; }
+  .stop .rc { font-family:var(--font-mono); font-size:.72rem; color:var(--muted); }
+  .stop.weak { border-color:rgba(184,132,26,.5); background:rgba(184,132,26,.08); }
+  .stop.weak .rc { color:var(--warning); }
+  .route-arrow { align-self:center; color:var(--primary); font-weight:700; }
+  .trans { margin-top:1rem; }
+  .trans-row { display:flex; align-items:center; gap:.6rem; margin:.45rem 0; }
+  .trans-row .od { font-size:.84rem; color:var(--ink); width:160px; flex:none; display:flex; align-items:center; gap:.25rem; }
+  .trans-row .od b { font-weight:600; } .trans-row .od .ar { color:var(--primary); }
+  .trans-row.top .od b { color:var(--primary); }
+  .trans-track { flex:1; height:14px; border-radius:999px; background:rgba(255,255,255,.07); overflow:hidden; }
+  .trans-fill { height:100%; background:var(--primary); border-radius:999px; }
+  .trans-row .tv { font-family:var(--font-mono); font-size:.76rem; color:var(--muted); width:82px; text-align:right; flex:none; }
+
+  /* 핫존 — 크고 또렷한 순위 카드 */
+  .hot-row { display:flex; align-items:center; gap:.8rem; padding:.7rem .4rem; border-bottom:1px solid var(--line); }
+  .hot-row:last-of-type { border-bottom:0; }
+  .hot-rank { font-family:var(--font-mono); font-size:1.05rem; font-weight:700; color:var(--muted); width:24px; flex:none; text-align:center; }
+  .hot-name { font-size:1rem; font-weight:600; color:var(--ink); width:118px; flex:none; }
+  .hot-track { flex:1; height:20px; border-radius:var(--radius-md); background:rgba(255,255,255,.07); overflow:hidden; }
+  .hot-fill { height:100%; border-radius:var(--radius-md); }
+  .hot-pct { font-family:var(--font-mono); font-size:1.1rem; font-weight:700; width:60px; text-align:right; flex:none; }
+  .hot-pill { font-size:.7rem; font-weight:600; padding:.2rem .5rem; border-radius:999px; flex:none; width:58px; text-align:center; }
 </style>
 
 <p class="hud-label" style="margin:0 0 .4rem">BEHAVIOR ANALYTICS · {{ venue.name }}</p>
@@ -215,28 +260,57 @@ for (const k of ["visitors", "flow", "heat"]) {
   <div class="card hud-frame">
     <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
     <h3 style="margin-top:0">누가 왔나</h3>
+    <div class="who-head"><span class="k">주 방문객</span><span class="v">{{ a.headline }}</span></div>
+    {% set pal = ["#E8562A", "#B8431D", "#E0A83F", "#8C8579", "#4E5BC6"] %}
     {% for grp, rows in [("연령", a.age), ("성별", a.gender), ("동행", a.companion)] %}
-    <p class="hud-label" style="margin:.8rem 0 .3rem">{{ grp }}</p>
-    {% for r in rows %}
-    <div class="bar-row">
-      <span class="bl">{{ r.label }}</span>
-      <span class="bar-track"><span class="bar-fill" style="width:{{ r.pct }}%"></span></span>
-      <span class="bv">{{ r.pct }}% · {{ r.count }}</span>
+    <div class="seg-group">
+      <div class="lbl">{{ grp }}</div>
+      <div class="seg-bar">
+        {% for r in rows %}
+        <span style="width:{{ r.pct }}%;background:{{ pal[loop.index0 % pal|length] }}" title="{{ r.label }} {{ r.pct }}% · {{ r.count }}명">
+          {% if r.pct >= 12 %}{{ r.label }} <small>{{ r.pct }}%</small>{% endif %}
+        </span>
+        {% endfor %}
+      </div>
+      <div class="seg-legend">
+        {% for r in rows %}
+        <span><i style="background:{{ pal[loop.index0 % pal|length] }}"></i>{{ r.label }} {{ r.pct }}% · {{ r.count }}명</span>
+        {% endfor %}
+      </div>
     </div>
-    {% endfor %}
     {% endfor %}
   </div>
 
-  <!-- 어떤 동선 -->
-  <div class="card hud-frame">
+  <!-- 어떤 동선으로 -->
+  <div class="card hud-frame" style="grid-column:1/-1">
     <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
+    <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
     <h3 style="margin-top:0">어떤 동선으로</h3>
-    <div class="flow-wrap">
-      {% for z in a.flow %}
-      <span class="flow-step">{{ z }}</span>{% if not loop.last %}<span class="flow-arrow">→</span>{% endif %}
+    <p class="hud-label" style="margin:0 0 .2rem">최적 동선 — 방문자가 실제로 밟은 전형 경로</p>
+    <div class="route">
+      {% for s in a.path %}
+      <div class="stop {% if s.reach < 45 %}weak{% endif %}">
+        <span class="no">STOP {{ loop.index }}</span>
+        <span class="zn">{{ s.zone }}</span>
+        <span class="rc">도달 {{ s.reach }}%{% if s.reach < 45 %} · 이탈↑{% endif %}</span>
+      </div>
+      {% if not loop.last %}<span class="route-arrow">→</span>{% endif %}
       {% endfor %}
     </div>
-    <p class="muted" style="font-size:.78rem;margin:.4rem 0 0">평균 완료 순서 기준 동선. 뒤쪽 존일수록 도달 전 이탈이 늘어납니다.</p>
+    {% if a.transitions %}
+    <div class="trans">
+      <p class="hud-label" style="margin:0 0 .3rem">많이 이동한 구간 — 어디에서 어디로</p>
+      {% set tmax = a.transitions[0].count %}
+      {% for t in a.transitions %}
+      <div class="trans-row {% if loop.first %}top{% endif %}">
+        <span class="od"><b>{{ t.from }}</b><span class="ar">→</span><b>{{ t.to }}</b></span>
+        <span class="trans-track"><span class="trans-fill" style="width:{{ (t.count / tmax * 100)|round }}%"></span></span>
+        <span class="tv">{{ t.pct }}% · {{ t.count }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <p class="muted" style="font-size:.78rem;margin:.6rem 0 0">가장 굵은 구간이 주 동선입니다. <b style="color:var(--warning)">이탈↑</b> 정류장 앞에 미션·사이니지를 두면 뒤쪽 존까지 유도할 수 있습니다.</p>
   </div>
 
   <!-- 어떤 상품·체험에 관심 -->
@@ -259,19 +333,20 @@ for (const k of ["visitors", "flow", "heat"]) {
   <div class="card hud-frame" style="grid-column:1/-1">
     <span class="hud-corner hud-corner-tl"></span><span class="hud-corner hud-corner-tr"></span>
     <span class="hud-corner hud-corner-bl"></span><span class="hud-corner hud-corner-br"></span>
-    <h3 style="margin-top:0">핫존</h3>
+    <h3 style="margin-top:0">핫존 — 어디가 붐볐나</h3>
     {% for z in a.hotzones %}
     {% set hot = z.reach >= 70 %}
     {% set warm = z.reach >= 45 and z.reach < 70 %}
-    <div class="bar-row">
-      <span class="zone-dot" style="background:{% if hot %}#dc2626{% elif warm %}#e0a83f{% else %}#3ecf8e{% endif %}"></span>
-      <span class="bl">{{ z.zone }}</span>
-      <span class="bar-track"><span class="bar-fill" style="width:{{ z.reach }}%;background:{% if hot %}#dc2626{% elif warm %}var(--primary){% else %}#3ecf8e{% endif %}"></span></span>
-      <span class="bv">{{ z.reach }}%</span>
-      {% if z.reach < 45 %}<span class="hud-label" style="color:var(--warning);flex:none">저조 — 미션 추가 추천</span>{% endif %}
+    {% set col = "#C62E2E" if hot else ("#E0A83F" if warm else "#2F6B4F") %}
+    <div class="hot-row">
+      <span class="hot-rank">{{ loop.index }}</span>
+      <span class="hot-name">{{ z.zone }}</span>
+      <span class="hot-track"><span class="hot-fill" style="width:{{ z.reach }}%;background:{{ col }}"></span></span>
+      <span class="hot-pct" style="color:{{ col }}">{{ z.reach }}%</span>
+      <span class="hot-pill" style="background:{{ col }}22;color:{{ col }};border:1px solid {{ col }}66">{{ "붐빔" if hot else ("보통" if warm else "저조") }}</span>
     </div>
     {% endfor %}
-    <p class="muted" style="font-size:.78rem;margin:.6rem 0 0">🔴 붐빔 · 🟠 보통 · 🟢 저조. 저조 존에 미션·리워드를 더하면 방문 분산을 유도할 수 있습니다.</p>
+    <p class="muted" style="font-size:.78rem;margin:.7rem 0 0">색과 순위로 한눈에 — <b style="color:#2F6B4F">저조</b> 존이 바로 개선 포인트입니다. 미션·리워드를 더하면 방문이 분산됩니다.</p>
   </div>
 
 </div>

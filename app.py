@@ -281,25 +281,51 @@ def create_app(database_uri=None):
             [{"zone": z, "count": c, "reach": round(c / n * 100)} for z, c in zone_count.items()],
             key=lambda x: -x["count"],
         )
-        # 동선: 미션별 평균 완료 순서(seq) → 존 흐름
+        # 동선: 미션별 평균 완료 순서(seq) → 전형 동선(존 순서)
         seq_by_mission = defaultdict(list)
         for c in comps:
             seq_by_mission[c.mission_id].append(c.seq)
         mid_zone = {m.id: m.zone for m in missions}
         flow = [mid_zone[mid] for mid, seqs in
                 sorted(seq_by_mission.items(), key=lambda kv: sum(kv[1]) / len(kv[1]))]
+        # 전형 동선의 각 정류장에 도달률을 달아 이탈 지점을 보이게 한다.
+        reach_by_zone = {z["zone"]: z["reach"] for z in hotzones}
+        path = [{"zone": z, "reach": reach_by_zone.get(z, 0)} for z in flow]
+
+        # 동선 전이: 연속 완료 사이 어디→어디로 몇 명이 움직였나(상위 구간)
+        by_play2 = defaultdict(list)
+        for c in comps:
+            by_play2[c.play_id].append(c)
+        trans = Counter()
+        for cs in by_play2.values():
+            cs2 = sorted(cs, key=lambda c: c.seq)
+            for i in range(len(cs2) - 1):
+                za, zb = mid_zone[cs2[i].mission_id], mid_zone[cs2[i + 1].mission_id]
+                if za and zb and za != zb:
+                    trans[(za, zb)] += 1
+        tot_tr = sum(trans.values()) or 1
+        transitions = [{"from": a2, "to": b2, "count": c2, "pct": round(c2 / tot_tr * 100)}
+                       for (a2, b2), c2 in trans.most_common(6)]
+
+        age = dist("age_band", {"10s": "10대", "20s": "20대", "30s": "30대", "40s+": "40대+"})
+        gender = dist("gender", {"F": "여성", "M": "남성", "NA": "미입력"})
+        companion = dist("companion", {"solo": "혼자", "couple": "커플", "group": "단체"})
+        headline = " · ".join(x[0]["label"] for x in (age, gender, companion) if x)
 
         return {
             "plays": n,
             "completion_rate": round(full / n * 100),
             "avg_done": round(len(comps) / n, 1),
             "total_missions": len(missions),
-            "age": dist("age_band", {"10s": "10대", "20s": "20대", "30s": "30대", "40s+": "40대+"}),
-            "gender": dist("gender", {"F": "여성", "M": "남성", "NA": "미입력"}),
-            "companion": dist("companion", {"solo": "혼자", "couple": "커플", "group": "단체"}),
+            "age": age,
+            "gender": gender,
+            "companion": companion,
+            "headline": headline,
             "interest": interest,
             "hotzones": hotzones,
             "flow": flow,
+            "path": path,
+            "transitions": transitions,
         }
 
     def _behavior_replay(venue):
