@@ -6,6 +6,7 @@ instance/
 .gstack/
 prototypes/.venv312/
 prototypes/*.pt
+prototypes/tracking_out/
 static/uploads/
 instance/scan_videos/
 .claude/

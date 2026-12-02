@@ -1,0 +1,9 @@
+# 위에서 내려다본 매장 영상용 ByteTrack 설정.
+# 사람이 작아서 신뢰도가 낮게 나온다. 기본값대로 두면 대부분의 탐지가 버려진다.
+tracker_type: bytetrack
+track_high_thresh: 0.15   # 기본 0.25 — 낮은 신뢰도 탐지도 1차 매칭에 넣는다
+track_low_thresh: 0.06
+new_track_thresh: 0.18
+track_buffer: 30
+match_thresh: 0.9         # 작은 박스는 조금만 움직여도 IoU가 뚝 떨어지므로 느슨하게
+fuse_score: False         # 켜면 IoU×신뢰도로 매칭해서, 신뢰도가 낮은 이 영상에서는 겹쳐도 매칭이 안 된다
