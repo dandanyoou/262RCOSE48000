@@ -8,7 +8,7 @@ const ROUTES = {
   seller: { load: () => import("./seller.js"), label: "대시보드", mode: "seller" },
   "seller/editor": { load: () => import("./editor.js"), label: "배치 편집", mode: "seller" },
   "seller/compare": { load: () => import("./compare.js"), label: "배치 비교", mode: "seller" },
-  "seller/scan": { load: () => import("./scan.js"), label: "공간 스캔", mode: "seller" },
+  "seller/scan": { load: () => import("./scan.js"), label: "동선 스캔", mode: "seller" },
   buyer: { load: () => import("./buyer.js"), label: "팝업 탐색", mode: "buyer" },
   "buyer/trending": { load: () => import("./trending.js"), label: "요즘 뜨는", mode: "buyer" },
   "buyer/ranking": { load: () => import("./ranking.js"), label: "인기 순위", mode: "buyer" },
@@ -83,7 +83,7 @@ function renderSync() {
   pill.textContent = text;
   pill.dataset.sync = state;
   pill.title = state === "error" ? `서버에 저장하지 못했어요: ${error}` : state === "offline"
-    ? "Flask 서버(python app.py)로 열면 배치안 저장·서버 시뮬레이션·영상 스캔이 실제로 동작해요"
+    ? "Flask 서버(python app.py)로 열면 배치안 저장·서버 시뮬레이션·동선 스캔이 실제로 동작해요"
     : "배치안은 서버 DB에 자동 저장돼요. 구매자 화면의 팝업 정보는 아직 시연용 예시예요";
 }
 on((topic) => topic === "sync" && renderSync());

@@ -68,14 +68,6 @@ export function mount(root, params = {}) {
 
   const uploadState = { error: null, highlighted: false };
 
-  if (params.fromScan && S.scan) {
-    const before = snapshot();
-    L.width = S.scan.width; L.height = S.scan.height;
-    commit(before);
-    toast(`스캔에서 확인한 치수 ${S.scan.width} × ${S.scan.height}m를 ${id}안에 적용했어요.`, { tone: "success" });
-    S.scan = null;
-  }
-
   // ── 왼쪽 ──
   function renderPalette() {
     const upload = renderUpload();

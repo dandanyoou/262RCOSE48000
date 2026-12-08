@@ -271,7 +271,7 @@ export function mount(root, params = {}) {
       ),
       h("div", { class: "sd-actions" },
         h("a", { class: "btn btn-secondary btn-sm", href: "#/seller/editor?upload=1" }, icon("upload", 15), h("span", {}, "배치도 업로드")),
-        h("a", { class: "btn btn-secondary btn-sm", href: "#/seller/scan" }, icon("scan", 15), h("span", {}, "공간 스캔")),
+        h("a", { class: "btn btn-secondary btn-sm", href: "#/seller/scan" }, icon("scan", 15), h("span", {}, "동선 스캔")),
         h("button", { class: "btn btn-primary btn-sm", onclick: runSim, disabled: !!ui.running }, icon("run", 15), h("span", {}, st === "stale" ? "다시 실행" : "시뮬레이션 실행")),
       ),
     );

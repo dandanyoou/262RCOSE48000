@@ -1,4 +1,4 @@
-/* 판매자 하위 화면: 배치 비교(cmp-)와 공간 스캔(scan-). 토큰은 app.css. */
+/* 판매자 하위 화면: 배치 비교(cmp-)와 동선 스캔(scan-). 토큰은 app.css. */
 
 /* ───────────── 배치 비교 ───────────── */
 .cmp { max-width: 1440px; margin: 0 auto; padding: 24px 24px 48px; display: grid; gap: 16px; }
@@ -86,7 +86,7 @@
   .cmp-reco, .cmp-metrics { padding: 16px; }
 }
 
-/* ───────────── 공간 스캔 ───────────── */
+/* ───────────── 동선 스캔 ───────────── */
 .scan { max-width: 1180px; margin: 0 auto; padding: 24px 24px 48px; display: grid; gap: 18px; }
 .scan-head .t-title { margin: 4px 0 6px; }
 .scan-head .t-body { max-width: 640px; }
@@ -123,16 +123,16 @@
 .scan-drop.has-error { border-color: #e2b5b0; }
 .scan-drop.has-file { grid-template-columns: 220px 1fr; justify-items: start; text-align: left; gap: 18px; min-height: 0; border-style: solid; }
 .scan-video { width: 220px; aspect-ratio: 16 / 10; border-radius: var(--r); background: var(--ink); object-fit: cover; }
-.scan-video-demo { display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #3a3d45, #23262c); }
 .scan-file-info { display: grid; gap: 4px; align-content: center; }
 .scan-change { justify-self: start; margin-top: 6px; }
 .scan-warn-inline { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; color: var(--warn); }
-.scan-demo-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
-.scan-demo-toggle input { width: 15px; height: 15px; accent-color: var(--ink); }
+.scan-staff { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 16px; }
+.scan-staff .t-small { flex-basis: 100%; max-width: 560px; }
+.scan-staff .field-label { justify-content: flex-start; gap: 6px; margin: 0; }
+.scan-staff-select { width: 180px; height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel); font: inherit; }
+.scan-offline { margin-bottom: 12px; }
 .scan-error { margin-top: 14px; }
 .scan-error-body { margin: 3px 0 10px; }
-.scan-tips-head { margin: 0 0 4px; color: inherit; font-weight: 600; }
-.scan-retry-tips { margin: 0 0 6px; padding-left: 18px; display: grid; gap: 2px; }
 
 .scan-fname { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scan-progress-row { display: flex; align-items: center; gap: 12px; width: min(420px, 100%); margin-top: 6px; }
@@ -157,34 +157,15 @@
 .scan-result { display: grid; grid-template-columns: 1fr 340px; gap: 16px; align-items: start; }
 .scan-viewer { overflow: hidden; }
 .scan-viewer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 16px 18px 12px; }
-.scan-3d { height: clamp(360px, 56vh, 560px); background: radial-gradient(110% 90% at 50% 35%, #fbfaf7 0%, #ece8e1 100%); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.scan-media { display: grid; place-items: center; background: #14161a; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.scan-media video, .scan-media img { display: block; max-width: 100%; max-height: clamp(320px, 62vh, 640px); }
+.scan-media .scan-media-sheet { padding: 16px; }
 .scan-legend { display: flex; gap: 16px; padding: 10px 18px; flex-wrap: wrap; }
 .scan-legend span { display: inline-flex; align-items: center; gap: 6px; }
-.scan-legend .icon { color: var(--warn); }
-.scan-sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
-.scan-sw-pt { background: radial-gradient(circle, #8f8a83 30%, transparent 32%) 0 0 / 4px 4px; border: 1px solid var(--line-strong); }
-.scan-sw-floor { background: rgba(78, 91, 198, 0.15); border: 1px solid var(--accent); }
-.scan-scene-label { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 7px; border: 1px solid #e8cfa3; background: var(--panel); color: var(--warn); font-size: 11.5px; font-weight: 650; box-shadow: var(--shadow-1); white-space: nowrap; }
-.scan-scene-label:hover { border-color: var(--warn); }
-.scan-dim-label { padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.92); border: 1px solid var(--accent-line); color: var(--accent-ink); font-size: 11.5px; font-weight: 650; white-space: nowrap; }
 
 .scan-side .section-head { margin-bottom: 8px; }
-.scan-side-lead { margin-bottom: 12px; }
-.scan-dim { margin-bottom: 12px; }
-.scan-dim .field-label { flex-direction: column; align-items: flex-start; gap: 2px; }
-.scan-dim-err { margin: 4px 0 0; font-size: 12px; color: var(--danger); min-height: 1em; }
-.scan-dim-err:empty { display: none; }
-.scan-issues-head { margin-bottom: 10px; }
-.scan-issues { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.scan-issue { width: 100%; text-align: left; border: 1px solid var(--line); background: #fcfbf9; border-radius: var(--r); padding: 10px 11px; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
-.scan-issue:hover { border-color: var(--line-strong); background: var(--panel); }
-.scan-issue-inner { display: grid; grid-template-columns: auto 1fr auto; gap: 9px; align-items: start; }
-.scan-issue-inner > .icon:first-child { color: var(--warn); margin-top: 1px; }
-.scan-issue-inner > .icon:last-child { color: var(--muted); }
-.scan-issue-inner b { display: block; font-size: 13px; margin-bottom: 2px; }
+.scan-side-note { margin-top: 12px; }
 .scan-side-actions { display: grid; gap: 6px; }
-.scan-integration { padding: 0 18px 16px; margin: 0; line-height: 1.55; }
-.scan-integration code { font-size: 11px; background: var(--bg-sunk); padding: 0 4px; border-radius: 4px; }
 
 @media (max-width: 960px) {
   .scan-result { grid-template-columns: 1fr; }
@@ -199,7 +180,6 @@
   .scan-video { width: 100%; }
   .scan-actions-split { flex-direction: column; align-items: stretch; }
   .scan-actions-right { justify-content: flex-end; }
-  .scan-3d { height: 320px; }
 }
 
 /* 서버 엔진 비교 (compare.js) */

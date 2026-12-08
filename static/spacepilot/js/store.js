@@ -20,7 +20,6 @@ export const store = {
     results: {},
     layoutVersion: { A: 1, B: 1 },
     floorImage: null, // { url, name, w, h } 업로드한 도면 (object URL)
-    scan: null, // 스캔 결과를 배치 편집에 넘길 때 { width, height }
     progress: { space: true, layout: true, simulate: false, compare: false },
     // 서버 저장 상태: offline(서버 없음) | saved | saving | error
     sync: { state: "offline", error: null, at: null },

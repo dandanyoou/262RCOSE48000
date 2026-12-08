@@ -5,10 +5,11 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 from werkzeug.utils import secure_filename
 
-from models import Booth, Layout, ScanSession, SimResult, SimRun, Venue, db
+import track_runner
+from models import Booth, Layout, ScanSession, SimResult, SimRun, TrackSession, Venue, db
 from scan_reconstruct import generate_mesh, reconstruct
 from simulation import run_simulation
 from tiled_import import LayoutImportError, parse_layout_json
@@ -21,7 +22,7 @@ def now():
     return datetime.now(timezone.utc)
 
 
-def create_app(database_uri=None):
+def create_app(database_uri=None, instance_path=None):
     """앱 팩토리. 라우트를 전부 안에 두는 이유는 단 하나 — 테스트에서 완전히
     독립된 앱 인스턴스(= 독립된 SQLAlchemy 엔진)를 만들기 위해서다.
 
@@ -33,12 +34,18 @@ def create_app(database_uri=None):
     테이블이 통째로 날아갔다 — 실제로 이 세션에서 한 번 일어난 사고다.
     팩토리 패턴은 호출할 때마다 완전히 새 엔진을 만들어서 이 문제 자체가
     생길 수 없게 한다.
+
+    instance_path도 같은 이유로 받는다 — 업로드 영상과 추적 결과가 instance/
+    아래에 쌓이는데, 테스트가 실제 폴더를 쓰면 id가 겹치는 진짜 결과를 덮어쓰고
+    지운다(이것도 실제로 한 번 일어났다). 테스트는 임시 폴더를 넘긴다.
     """
-    app = Flask(__name__)
+    app = Flask(__name__, instance_path=instance_path)
     upload_dir = os.path.join(app.static_folder, "uploads")
     os.makedirs(upload_dir, exist_ok=True)
     scan_video_dir = os.path.join(app.instance_path, "scan_videos")
     os.makedirs(scan_video_dir, exist_ok=True)
+    track_out_dir = os.path.join(app.instance_path, "track_out")
+    os.makedirs(track_out_dir, exist_ok=True)
 
     # DATABASE_URL: 대부분의 PaaS(Railway/Render/Fly)가 Postgres를 붙이면 이
     # env var로 접속 문자열을 주입한다. 없으면 로컬 SQLite로 떨어진다.
@@ -373,6 +380,51 @@ def create_app(database_uri=None):
             for s in scans
         ]})
 
+    # ── 동선 스캔: 매장 영상 → 사람 추적·동선 (SpacePilot "동선 스캔" 탭) ──────
+    def _track_payload(t):
+        files = {}
+        out = os.path.join(track_out_dir, str(t.id))
+        if t.status == "done" and os.path.isdir(out):   # 결과 폴더를 지웠으면 요약만 남는다
+            have = set(os.listdir(out))
+            files = {name: url_for("api_track_file", track_id=t.id, name=name)
+                     for name in track_runner.FILES if name in have}
+        return {
+            "id": t.id, "name": t.name, "status": t.status, "stage": t.stage, "progress": t.progress or 0.0,
+            "error": t.error, "staff_color": t.staff_color,
+            "summary": json.loads(t.summary_json) if t.summary_json else None, "files": files,
+        }
+
+    @app.route("/api/tracks", methods=["POST"])
+    def api_create_track():
+        video = request.files.get("video")
+        if not video or not video.filename:
+            return jsonify({"error": "영상 파일이 없습니다."}), 400
+        ext = video.filename.rsplit(".", 1)[-1].lower() if "." in video.filename else ""
+        if ext not in ALLOWED_VIDEO_EXT:
+            return jsonify({"error": "MP4, MOV, WEBM, M4V 영상만 올릴 수 있습니다."}), 400
+        staff_color = request.form.get("staff_color") or None
+        if staff_color not in track_runner.STAFF_COLORS:
+            staff_color = None
+        video_filename = f"{uuid.uuid4().hex}.{ext}"
+        video.save(os.path.join(scan_video_dir, video_filename))
+
+        t = TrackSession(name=request.form.get("name", "").strip() or "이름 없는 영상",
+                         video_filename=video_filename, staff_color=staff_color, status="pending")
+        db.session.add(t)
+        db.session.commit()
+        threading.Thread(target=_execute_track, args=(app, t.id, scan_video_dir, track_out_dir), daemon=True).start()
+        return jsonify({"track_id": t.id, "status_url": url_for("api_track", track_id=t.id)}), 202
+
+    @app.route("/api/tracks/<int:track_id>")
+    def api_track(track_id):
+        return jsonify(_track_payload(TrackSession.query.get_or_404(track_id)))
+
+    @app.route("/api/tracks/<int:track_id>/files/<name>")
+    def api_track_file(track_id, name):
+        if name not in track_runner.FILES:
+            abort(404)
+        return send_from_directory(os.path.join(track_out_dir, str(track_id)), name)
+
     return app
 
 
@@ -482,6 +534,34 @@ def _execute_scan(app_obj, scan_id, scan_video_dir):
             scan.error = str(e)
             scan.finished_at = now()
             db.session.commit()
+
+
+def _execute_track(app_obj, track_id, video_dir, out_root):
+    """백그라운드 스레드에서 영상 -> 사람 추적 실행. 2분짜리 영상에 몇 분씩 걸려서
+    HTTP 요청과 묶지 않고, 진행 단계와 비율을 DB에 남겨 화면이 폴링하게 한다."""
+    with app_obj.app_context():
+        t = db.session.get(TrackSession, track_id)
+        if t is None:
+            return
+
+        def on_progress(stage, frac):
+            # 1% 단위로만 기록 — 프레임마다 커밋하면 SQLite가 추적보다 바빠진다
+            if stage != t.stage or frac - (t.progress or 0) >= 0.01:
+                t.stage, t.progress = stage, frac
+                db.session.commit()
+
+        try:
+            t.status = "running"
+            db.session.commit()
+            summary = track_runner.run_tracking(Path(video_dir) / t.video_filename, Path(out_root) / str(t.id),
+                                                t.staff_color, on_progress)
+            t.summary_json = json.dumps(summary, ensure_ascii=False)
+            t.status = "done"
+        except Exception as e:  # noqa: BLE001 — surface to UI, never crash silently
+            t.status = "failed"
+            t.error = str(e)
+        t.finished_at = now()
+        db.session.commit()
 
 
 app = create_app()

@@ -8,14 +8,15 @@ import app as app_module
 
 
 @pytest.fixture
-def client():
+def client(tmp_path):
     # create_app()으로 완전히 새 Flask 앱 + 새 SQLAlchemy 엔진을 만든다.
     # 전역 app.config를 바꿔치기하는 방식은 쓰지 않는다 — Flask-SQLAlchemy가
     # 엔진을 앱당 한 번만 캐싱해서, 나중에 config를 바꿔도 이미 만들어진
     # "진짜 파일 DB" 엔진을 계속 쓴다. 그 상태에서 테스트가 drop_all()을
     # 부르면 실제 로컬 개발 DB가 통째로 날아간다 — 실제로 이 세션에서 한
     # 번 일어났던 사고라 이 방식으로 바꿨다.
-    test_app = app_module.create_app(database_uri="sqlite:///:memory:")
+    # instance_path도 임시 폴더로 — 업로드 영상·추적 결과가 실제 instance/에 섞이지 않게.
+    test_app = app_module.create_app(database_uri="sqlite:///:memory:", instance_path=str(tmp_path))
     test_app.config["TESTING"] = True
     with test_app.test_client() as c:
         yield c
@@ -179,3 +180,72 @@ def test_api_floor_image_upload_and_remove(client):
 
 def test_api_scans_lists_sessions(client):
     assert client.get("/api/scans").get_json() == {"scans": []}
+
+
+# ── 동선 스캔 (/api/tracks) ──────────────────────────────────────────────
+
+def test_api_track_rejects_missing_or_non_video(client):
+    assert client.post("/api/tracks", data={}, content_type="multipart/form-data").status_code == 400
+    bad = client.post("/api/tracks", data={"video": (io.BytesIO(b"x"), "notes.txt")}, content_type="multipart/form-data")
+    assert bad.status_code == 400
+    assert client.get("/api/tracks/999").status_code == 404
+
+
+def test_api_track_runs_tracker_and_serves_results(client, monkeypatch, tmp_path):
+    """업로드 → 추적 → 결과 조회까지. 실제 YOLO는 돌리지 않고 추적기만 가짜로 바꾼다."""
+    seen = {}
+
+    def fake_run(video_path, out_dir, staff_color=None, on_progress=None):
+        seen.update(video=video_path, out=out_dir, staff=staff_color)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "tracked.mp4").write_bytes(b"mp4")
+        (out_dir / "paths.jpg").write_bytes(b"jpg")
+        (out_dir / "summary.json").write_text("{}")   # FILES에 없는 파일은 내주지 않는다
+        on_progress("detect", 0.5)
+        return {"paths": 3, "camera_moved": False}
+
+    class InlineThread:   # 스레드 대신 그 자리에서 실행 — 응답을 받았을 때 이미 끝나 있게
+        def __init__(self, target, args, daemon=None):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            self.run()
+
+    monkeypatch.setattr(app_module.track_runner, "run_tracking", fake_run)
+    monkeypatch.setattr(app_module.threading, "Thread", InlineThread)
+    resp = client.post("/api/tracks", data={"video": (io.BytesIO(b"fake"), "store.mp4"), "name": "매장",
+                                            "staff_color": "blue"}, content_type="multipart/form-data")
+    assert resp.status_code == 202
+    body = client.get(resp.get_json()["status_url"]).get_json()
+    assert body["status"] == "done" and body["name"] == "매장" and body["staff_color"] == "blue"
+    assert body["summary"] == {"paths": 3, "camera_moved": False}
+    assert set(body["files"]) == {"tracked.mp4", "paths.jpg"}
+    assert client.get(body["files"]["paths.jpg"]).data == b"jpg"
+    assert client.get(f"/api/tracks/{body['id']}/files/summary.json").status_code == 404
+    assert seen["staff"] == "blue"
+    assert tmp_path in seen["out"].parents and tmp_path in seen["video"].parents   # 실제 instance/를 쓰지 않는다
+
+    # 결과 폴더가 사라져도 조회는 깨지지 않고 요약만 준다
+    for f in seen["out"].iterdir():
+        f.unlink()
+    seen["out"].rmdir()
+    gone = client.get(resp.get_json()["status_url"])
+    assert gone.status_code == 200 and gone.get_json()["files"] == {} and gone.get_json()["summary"]["paths"] == 3
+
+
+def test_api_track_failure_is_reported(client, monkeypatch):
+    def boom(video_path, out_dir, staff_color=None, on_progress=None):
+        raise RuntimeError("추적 실패: 영상을 열 수 없습니다")
+
+    class InlineThread:
+        def __init__(self, target, args, daemon=None):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            self.run()
+
+    monkeypatch.setattr(app_module.track_runner, "run_tracking", boom)
+    monkeypatch.setattr(app_module.threading, "Thread", InlineThread)
+    resp = client.post("/api/tracks", data={"video": (io.BytesIO(b"fake"), "store.mov")}, content_type="multipart/form-data")
+    body = client.get(resp.get_json()["status_url"]).get_json()
+    assert body["status"] == "failed" and "영상을 열 수 없습니다" in body["error"] and body["files"] == {}
