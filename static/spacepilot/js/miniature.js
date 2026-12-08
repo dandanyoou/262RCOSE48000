@@ -391,6 +391,66 @@ function buildElement(e, { lights }) {
     const head = box(0.18, 0.12, 0.1, mat(PALETTE.ink));
     head.position.set(w * 0.3, 1.32, h * 0.25);
     g.add(disc, panel, ring, stand, head);
+  } else if (e.kind === "rack") {
+    const long = Math.max(w, h), along = w >= h;   // 봉은 긴 쪽 방향
+    const metal = mat("#3F434B", { rough: 0.45, metal: 0.6 });
+    for (const sgn of [-1, 1]) {
+      const post = box(0.04, 1.55, 0.04, metal);
+      const foot = box(0.05, 0.03, Math.min(0.5, Math.min(w, h)), metal);
+      const off = sgn * (long / 2 - 0.05);
+      post.position.set(along ? off : 0, 0.78, along ? 0 : off);
+      foot.position.set(along ? off : 0, 0.015, along ? 0 : off);
+      if (!along) foot.rotation.y = Math.PI / 2;
+      g.add(post, foot);
+    }
+    const bar = box(along ? long : 0.03, 0.03, along ? 0.03 : long, metal);
+    bar.position.y = 1.52;
+    g.add(bar);
+    const n = Math.max(3, Math.floor(long / 0.16));
+    for (let i = 0; i < n; i++) {
+      const t = -long / 2 + 0.14 + (i * (long - 0.28)) / Math.max(1, n - 1);
+      const len = 0.75 + ((i * 29) % 5) * 0.06;
+      const cloth = box(along ? 0.06 : 0.42, len, along ? 0.42 : 0.06, mat(PRODUCT_COLORS[(i * 2) % PRODUCT_COLORS.length], { rough: 0.95 }));
+      cloth.position.set(along ? t : 0, 1.48 - len / 2, along ? 0 : t);
+      g.add(cloth);
+    }
+  } else if (e.kind === "table") {
+    const top = box(w, 0.05, h, mat(PALETTE.oak, { rough: 0.65 }));
+    top.position.y = 0.72;
+    g.add(top);
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const leg = box(0.05, 0.7, 0.05, mat(PALETTE.ink, { rough: 0.6 }));
+      leg.position.set(sx * (w / 2 - 0.08), 0.35, sz * (h / 2 - 0.08));
+      g.add(leg);
+    }
+    const cols = Math.max(2, Math.floor(w / 0.4)), rws = Math.max(1, Math.floor(h / 0.4));
+    for (let i = 0; i < cols; i++) for (let j = 0; j < rws; j++) {
+      const ph = 0.04 + (((i + j) * 13) % 4) * 0.025;
+      const p = box(0.28, ph, 0.22, mat(PRODUCT_COLORS[(i + j * 3) % PRODUCT_COLORS.length], { rough: 0.9 }));
+      p.position.set(-w / 2 + (i + 0.5) * (w / cols), 0.745 + ph / 2, -h / 2 + (j + 0.5) * (h / rws));
+      g.add(p);
+    }
+  } else if (e.kind === "shelf") {
+    const height = 1.9;
+    const along = w >= h, long = Math.max(w, h), depth = Math.min(w, h);
+    const back = box(along ? long : 0.04, height, along ? 0.04 : long, mat("#E4DED4", { rough: 0.9 }));
+    back.position.set(along ? 0 : -depth / 2 + 0.02, height / 2, along ? -depth / 2 + 0.02 : 0);
+    g.add(back);
+    for (let k = 0; k < 4; k++) {
+      const y = 0.08 + k * 0.58;
+      const board = box(along ? long : depth, 0.03, along ? depth : long, mat(PALETTE.oak, { rough: 0.7 }));
+      board.position.y = y;
+      g.add(board);
+      if (k === 3) continue;
+      const n = Math.max(2, Math.floor(long / 0.32));
+      for (let i = 0; i < n; i++) {
+        const ph = 0.16 + ((i * 7 + k * 3) % 5) * 0.04;
+        const t = -long / 2 + (i + 0.5) * (long / n);
+        const p = box(along ? 0.18 : depth * 0.6, ph, along ? depth * 0.6 : 0.18, mat(PRODUCT_COLORS[(i + k) % PRODUCT_COLORS.length], { rough: 0.85 }));
+        p.position.set(along ? t : 0, y + 0.015 + ph / 2, along ? 0 : t);
+        g.add(p);
+      }
+    }
   } else if (e.kind === "fixture") {
     const small = w * h < 1.2;
     const height = small ? WALL_HIGH : 2.35;

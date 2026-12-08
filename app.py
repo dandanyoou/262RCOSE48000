@@ -8,6 +8,7 @@ from pathlib import Path
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 from werkzeug.utils import secure_filename
 
+import floor_insight
 import track_runner
 from models import Booth, Layout, ScanSession, SimResult, SimRun, TrackSession, Venue, db
 from scan_reconstruct import generate_mesh, reconstruct
@@ -392,7 +393,14 @@ def create_app(database_uri=None, instance_path=None):
             "id": t.id, "name": t.name, "status": t.status, "stage": t.stage, "progress": t.progress or 0.0,
             "error": t.error, "staff_color": t.staff_color,
             "summary": json.loads(t.summary_json) if t.summary_json else None, "files": files,
+            "calibration": json.loads(t.calibration_json) if t.calibration_json else None,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
         }
+
+    @app.route("/api/tracks")
+    def api_tracks():
+        ts = TrackSession.query.order_by(TrackSession.id.desc()).limit(30).all()
+        return jsonify({"tracks": [_track_payload(t) for t in ts]})
 
     @app.route("/api/tracks", methods=["POST"])
     def api_create_track():
@@ -419,6 +427,60 @@ def create_app(database_uri=None, instance_path=None):
     def api_track(track_id):
         return jsonify(_track_payload(TrackSession.query.get_or_404(track_id)))
 
+    def _points(raw, n=4):
+        try:
+            pts = [[float(p[0]), float(p[1])] for p in raw]
+        except (TypeError, ValueError, IndexError):
+            return None
+        return pts if len(pts) == n else None
+
+    @app.route("/api/tracks/<int:track_id>/calibration", methods=["PUT"])
+    def api_track_calibration(track_id):
+        """영상 바닥과 도면에서 같은 지점 4곳씩 — 동선을 도면 좌표(m)로 옮기는 기준."""
+        t = TrackSession.query.get_or_404(track_id)
+        body = request.get_json(silent=True) or {}
+        slot = body.get("slot", "A")
+        _check_slot(slot)
+        img, flr = _points(body.get("image_points")), _points(body.get("floor_points"))
+        if img is None or flr is None:
+            return jsonify({"error": "영상과 도면에서 각각 4개 지점이 필요합니다."}), 400
+        try:
+            floor_insight.homography(img, flr)
+        except floor_insight.CalibrationError as e:
+            return jsonify({"error": str(e)}), 400
+        t.calibration_json = json.dumps({"slot": slot, "image_points": img, "floor_points": flr})
+        db.session.commit()
+        return jsonify(_track_payload(t))
+
+    @app.route("/api/tracks/<int:track_id>/insight", methods=["POST"])
+    def api_track_insight(track_id):
+        """맞춘 동선을 배치안 위에서 분석해 매대·상품 자리를 추천한다. 본문의 products는
+        [{name, role}] — 저장하지 않고 이번 계산에만 쓴다."""
+        t = TrackSession.query.get_or_404(track_id)
+        if t.status != "done":
+            return jsonify({"error": "아직 분석이 끝나지 않은 영상입니다."}), 409
+        if not t.calibration_json:
+            return jsonify({"error": "먼저 영상과 도면을 맞춰 주세요."}), 409
+        cal = json.loads(t.calibration_json)
+        body = request.get_json(silent=True) or {}
+        layout = _slot_layout(cal["slot"])
+        if layout is None or not layout.design_json:
+            return jsonify({"error": f"{cal['slot']}안 배치가 저장돼 있지 않습니다."}), 404
+        tracks_path = os.path.join(track_out_dir, str(t.id), "tracks.json")
+        if not os.path.exists(tracks_path):
+            return jsonify({"error": "동선 좌표 파일이 없습니다. 영상을 다시 분석해 주세요."}), 404
+        with open(tracks_path) as f:
+            tracks = json.load(f)
+        summary = json.loads(t.summary_json) if t.summary_json else {}
+        products = body.get("products") if isinstance(body.get("products"), list) else []
+        try:
+            result = floor_insight.analyze(tracks, json.loads(layout.design_json), cal["image_points"], cal["floor_points"],
+                                           products[:60], camera_moved=bool(summary.get("camera_moved")))
+        except floor_insight.CalibrationError as e:
+            return jsonify({"error": str(e)}), 400
+        result.update(slot=cal["slot"], layout_version=layout.version, track_id=t.id)
+        return jsonify(result)
+
     @app.route("/api/tracks/<int:track_id>/files/<name>")
     def api_track_file(track_id, name):
         if name not in track_runner.FILES:
@@ -437,7 +499,8 @@ def _add_missing_columns():
     ALTER TABLE로 채운다 (SQLite·Postgres 모두 동작)."""
     from sqlalchemy import inspect, text
 
-    wanted = {"layout": {"slot": "VARCHAR(10)", "design_json": "TEXT", "updated_at": "TIMESTAMP"}}
+    wanted = {"layout": {"slot": "VARCHAR(10)", "design_json": "TEXT", "updated_at": "TIMESTAMP"},
+              "track_session": {"calibration_json": "TEXT"}}
     insp = inspect(db.engine)
     with db.engine.begin() as conn:
         for table, cols in wanted.items():

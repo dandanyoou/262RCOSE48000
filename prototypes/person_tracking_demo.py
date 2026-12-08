@@ -23,6 +23,7 @@ person_detection_demo.py(한 장에서 사람 수 세기)의 다음 단계다. �
   tracks.json     ID별 [프레임, x, y] 좌표 (이미지 픽셀, 발 위치 기준) + 직원 ID 목록
   staff.jpg       (--staff-color) 직원으로 판정된 사람들 모음 — 눈으로 검수용
   summary.json    인원·동선 수, 카메라 고정 여부 등 화면에 보여줄 요약
+  bg.jpg          사람을 지운 빈 매장 배경 — 도면과 맞출 지점을 찍는 데 쓴다
 
 전제: 카메라가 고정돼 있어야 한다. 들고 걸으며 찍은 영상은 화면 좌표가 곧 바닥
 위치가 아니어서 동선이 의미가 없다 — summary.json의 camera_moved로 알린다.
@@ -472,6 +473,7 @@ def main():
 def report(clip, out, tracks, st, bg, staff_color=None, progress=False):
     """겉모습으로 진열물·직원을 가른 뒤 그리고 요약을 남긴다."""
     say(progress, "look", 0)
+    cv2.imwrite(str(out / "bg.jpg"), bg, [cv2.IMWRITE_JPEG_QUALITY, 90])
     looks = look(clip, tracks, bg)
     people = [(fr, lk) for fr, lk in zip(tracks, looks) if lk["bg_diff"] >= FIXTURE_DIFF]
     kept = {i + 1: fr for i, (fr, _) in enumerate(people)}

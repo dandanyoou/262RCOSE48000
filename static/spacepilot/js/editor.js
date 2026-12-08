@@ -23,6 +23,9 @@ const KIND_STYLE = {
   experience: { fill: "#ECE9F5", stroke: "#8A84B5" },
   photo: { fill: "#F6E6E0", stroke: "#C08A7A" },
   fixture: { fill: "url(#ed-hatch)", stroke: "#8C857A" },
+  rack: { fill: "#EEF2EC", stroke: "#7E9A86" },
+  table: { fill: "#F4EEE3", stroke: "#B0946E" },
+  shelf: { fill: "#EDEAE4", stroke: "#8C857A" },
 };
 const SNAP = 0.1, ALIGN = 0.15, MIN_AISLE = 0.9;
 const IMG_TYPES = ["image/png", "image/jpeg", "image/webp"];

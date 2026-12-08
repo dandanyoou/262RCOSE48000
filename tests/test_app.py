@@ -249,3 +249,55 @@ def test_api_track_failure_is_reported(client, monkeypatch):
     resp = client.post("/api/tracks", data={"video": (io.BytesIO(b"fake"), "store.mov")}, content_type="multipart/form-data")
     body = client.get(resp.get_json()["status_url"]).get_json()
     assert body["status"] == "failed" and "영상을 열 수 없습니다" in body["error"] and body["files"] == {}
+
+
+def _done_track(client, monkeypatch, tracks):
+    """가짜 추적기로 분석 하나를 끝내 두고 그 id를 돌려준다."""
+    def fake_run(video_path, out_dir, staff_color=None, on_progress=None):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "tracks.json").write_text(json.dumps({"fps": 10, "staff": [], "tracks": tracks}))
+        (out_dir / "bg.jpg").write_bytes(b"jpg")
+        return {"paths": len(tracks), "camera_moved": False}
+
+    class InlineThread:
+        def __init__(self, target, args, daemon=None):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            self.run()
+
+    monkeypatch.setattr(app_module.track_runner, "run_tracking", fake_run)
+    monkeypatch.setattr(app_module.threading, "Thread", InlineThread)
+    resp = client.post("/api/tracks", data={"video": (io.BytesIO(b"fake"), "store.mp4")}, content_type="multipart/form-data")
+    return resp.get_json()["track_id"]
+
+
+CAL = {"slot": "A", "image_points": [[0, 0], [200, 0], [200, 100], [0, 100]],
+       "floor_points": [[0, 0], [20, 0], [20, 10], [0, 10]]}
+
+
+def test_track_calibration_and_insight(client, monkeypatch):
+    # 영상 좌표 10px = 도면 1m. 한 사람이 체험존(6.5, 3) 앞을 지나며 3초 멈춘다.
+    path = [[f, 20 + f * 2, 30] for f in range(20)] + [[20 + k, 60, 30] for k in range(30)] + [[50 + f, 60 + f * 2, 30] for f in range(20)]
+    tid = _done_track(client, monkeypatch, {"1": path, "2": path})
+    assert "bg.jpg" in client.get(f"/api/tracks/{tid}").get_json()["files"]
+
+    assert client.post(f"/api/tracks/{tid}/insight", json={}).status_code == 409        # 맞추기 전
+    bad = dict(CAL, image_points=[[0, 0], [1, 1], [2, 2], [3, 3]])
+    assert client.put(f"/api/tracks/{tid}/calibration", json=bad).status_code == 400    # 일직선
+    assert client.put(f"/api/tracks/{tid}/calibration", json=dict(CAL, image_points=[[0, 0]])).status_code == 400
+    assert client.put(f"/api/tracks/{tid}/calibration", json=dict(CAL, slot="Z")).status_code == 404
+    saved = client.put(f"/api/tracks/{tid}/calibration", json=CAL)
+    assert saved.status_code == 200 and saved.get_json()["calibration"]["slot"] == "A"
+
+    assert client.post(f"/api/tracks/{tid}/insight", json={}).status_code == 404        # A안 배치가 없다
+    _save_design(client)
+    r = client.post(f"/api/tracks/{tid}/insight", json={"products": [{"name": "향수 시향", "role": "experience"}]})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["tracks_used"] == 2 and body["slot"] == "A" and body["floor"]["width"] == 20
+    zone = body["elements"][0]
+    assert zone["label"] == "체험존" and zone["reach"] == 2 and zone["stoppers"] == 2
+    assert zone["products"] == ["향수 시향"]
+    assert [t["id"] for t in client.get("/api/tracks").get_json()["tracks"]] == [tid]
+

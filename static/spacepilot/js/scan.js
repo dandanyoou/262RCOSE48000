@@ -316,6 +316,7 @@ export function mount(root) {
             h("p", { class: "t-small scan-side-note" }, icon("info", 13), " 동선 개수는 방문자 수가 아니에요. 매대에 가려졌다 다시 나오면 새 동선으로 세요."),
           ),
           h("section", { class: "section scan-side-actions" },
+            h("a", { class: "btn btn-primary btn-block", href: `#/seller/insight?track=${track.id}` }, icon("route", 15), "도면에 올려 배치 추천 받기"),
             h("a", { class: "btn btn-secondary btn-block", href: f["tracks.json"], download: `tracks-${track.id}.json` }, icon("download", 15), "동선 좌표 내려받기"),
             h("button", { class: "btn btn-ghost btn-block", onclick: () => { file = null; go("select"); } }, icon("restart", 14), "다른 영상 분석"),
           ),

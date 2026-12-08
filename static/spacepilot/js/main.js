@@ -9,6 +9,7 @@ const ROUTES = {
   "seller/editor": { load: () => import("./editor.js"), label: "배치 편집", mode: "seller" },
   "seller/compare": { load: () => import("./compare.js"), label: "배치 비교", mode: "seller" },
   "seller/scan": { load: () => import("./scan.js"), label: "동선 스캔", mode: "seller" },
+  "seller/insight": { load: () => import("./insight.js"), label: "배치 추천", mode: "seller" },
   buyer: { load: () => import("./buyer.js"), label: "팝업 탐색", mode: "buyer" },
   "buyer/trending": { load: () => import("./trending.js"), label: "요즘 뜨는", mode: "buyer" },
   "buyer/ranking": { load: () => import("./ranking.js"), label: "인기 순위", mode: "buyer" },

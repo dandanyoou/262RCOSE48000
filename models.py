@@ -43,6 +43,8 @@ class TrackSession(db.Model):
     progress = db.Column(db.Float, default=0.0)           # 그 단계 안에서 0~1
     error = db.Column(db.Text, nullable=True)
     summary_json = db.Column(db.Text, nullable=True)
+    # 영상과 도면의 맞춤점 {slot, image_points, floor_points} — 동선을 도면 좌표로 옮길 때 쓴다
+    calibration_json = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=now)
     finished_at = db.Column(db.DateTime, nullable=True)
 

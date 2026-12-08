@@ -20,7 +20,7 @@ SCRIPT = HERE / "prototypes" / "person_tracking_demo.py"
 # person_tracking_demo.py의 COLORS와 같아야 한다 (--staff-color의 choices)
 STAFF_COLORS = ("black", "white", "red", "orange", "yellow", "green", "blue", "purple", "pink")
 # 결과 폴더에서 밖으로 내줄 수 있는 파일
-FILES = ("tracked.mp4", "paths.jpg", "staff.jpg", "tracks.json")
+FILES = ("tracked.mp4", "paths.jpg", "staff.jpg", "tracks.json", "bg.jpg")
 TARGET_FPS = 10      # 초당 10장이면 걷는 사람을 따라가기에 충분하고, 30장 다 볼 때보다 3배 빠르다
 MAX_SECONDS = 120    # CPU로 돌리므로 앞 2분만 본다 (2분에 몇 분씩 걸린다)
 
