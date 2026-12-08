@@ -5,7 +5,7 @@
 // DB에 기록)을 함께 돌린다. 구매자 쪽은 아직 회원 API가 없어 localStorage에 남는다.
 
 import { DEFAULT_SIM, LAYOUTS } from "./data.js";
-import { storage } from "./ui.js";
+import { storage, toast } from "./ui.js";
 import { api } from "./api.js";
 import { toBackendLayout } from "./geometry.js";
 
@@ -24,6 +24,7 @@ export const store = {
     // 서버 저장 상태: offline(서버 없음) | saved | saving | error
     sync: { state: "offline", error: null, at: null },
     serverId: {}, // slot → Layout.id
+    serverVersion: {}, // slot → 이 창이 마지막으로 서버와 맞춘 버전 (저장할 때 base_version으로 보낸다)
     // slot → { status, simrunId, layoutVersion, result, error }
     serverRuns: {},
   },
@@ -87,6 +88,7 @@ export async function hydrate() {
     if (row?.design) {
       S.layouts[slot] = { ...S.layouts[slot], ...row.design, id: slot, updatedAt: Date.parse(row.updated_at) || Date.now() };
       S.serverId[slot] = row.server_id;
+      S.serverVersion[slot] = row.version;
       if (row.floor_image_url && slot === S.activeLayout) S.floorImage = { url: row.floor_image_url, name: row.floor_image_url.split("/").pop().replace(/^[0-9a-f]{32}_/, ""), w: 0, h: 0, server: true };
     } else {
       await saveNow(slot);
@@ -102,10 +104,23 @@ export async function saveNow(slot) {
   const L = store.seller.layouts[slot];
   setSync("saving");
   try {
-    const row = await api.saveLayout(slot, L, toBackendLayout(L));
+    const row = await api.saveLayout(slot, L, toBackendLayout(L), store.seller.serverVersion[slot]);
     store.seller.serverId[slot] = row.server_id;
+    store.seller.serverVersion[slot] = row.version;
     setSync("saved");
   } catch (e) {
+    if (e.status === 409 && e.body?.layout?.design) {
+      // 다른 창이 먼저 저장했다 — 덮어쓰지 않고 서버 쪽을 받아 온다. 편집기가 같은 객체를 들고 있어서 제자리에서 바꾼다.
+      const row = e.body.layout;
+      for (const k of Object.keys(L)) if (!(k in row.design) && k !== "id") delete L[k];
+      Object.assign(L, row.design, { id: slot, updatedAt: Date.parse(row.updated_at) || Date.now() });
+      store.seller.serverVersion[slot] = row.version;
+      store.seller.layoutVersion[slot] = (store.seller.layoutVersion[slot] || 0) + 1;
+      emit("layout-replaced", slot);
+      setSync("saved");
+      toast("다른 창에서 먼저 바뀐 배치안을 불러왔어요. 이 창에서 방금 한 변경은 저장되지 않았어요.", { tone: "warn", duration: 6000 });
+      return;
+    }
     setSync("error", e.message);
   }
 }

@@ -301,3 +301,13 @@ def test_track_calibration_and_insight(client, monkeypatch):
     assert zone["products"] == ["향수 시향"]
     assert [t["id"] for t in client.get("/api/tracks").get_json()["tracks"]] == [tid]
 
+
+def test_api_save_rejects_stale_window(client):
+    """오래전에 연 창(base_version이 옛날)이 저장하면 거절하고 지금 배치안을 돌려준다."""
+    v1 = _save_design(client).get_json()["version"]
+    ok = client.put("/api/layouts/A", json={"design": DESIGN, "backend": SIMPLE_LAYOUT, "base_version": v1})
+    assert ok.status_code == 200 and ok.get_json()["version"] == v1 + 1
+    stale = client.put("/api/layouts/A", json={"design": DESIGN, "backend": SIMPLE_LAYOUT, "base_version": v1})
+    assert stale.status_code == 409 and stale.get_json()["layout"]["version"] == v1 + 1
+    assert _save_design(client).status_code == 200   # base_version 없이 보내는 예전 클라이언트는 그대로
+

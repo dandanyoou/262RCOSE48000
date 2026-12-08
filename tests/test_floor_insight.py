@@ -79,16 +79,25 @@ def test_staff_excluded_and_bad_calibration_warns():
     assert r2["tracks_used"] == 0 and any("도면 밖" in w for w in r2["warnings"])
 
 
-def test_hotspot_finds_busy_empty_floor_and_skips_door():
-    # 모두 매대 없는 (7, 6) 근처를 지나간다
-    tracks = [walk([[5, 7.6], [7, 6.0], [7.2, 4], [9.5, 3.8]]) for _ in range(6)]
+def test_hotspot_finds_busy_open_floor_and_skips_door_and_aisles():
+    # 모두 매대 없는 넓은 바닥 (7.5, 4) 근처를 지나간다
+    tracks = [walk([[5, 7.6], [7.5, 5.5], [7.5, 3.5], [6.5, 2.5]]) for _ in range(6)]
     r = fi.analyze(tracks_json(tracks), DESIGN, IMG, FLR)
     assert r["hotspots"], r
     for h in r["hotspots"]:
         assert h["visits"] >= 2
         assert np.hypot(h["x"] - 5, h["y"] - 7.75) > 1.4      # 문 앞 통로는 추천하지 않는다
-        for e in DESIGN["elements"][1:]:
-            assert not fi.near_mask(np.array([[h["x"], h["y"]]]), e, fi.NEAR)[0]
+        for e in DESIGN["elements"][1:]:                       # 둘레가 비어 있어야 한다
+            assert fi.rect_dist((h["x"], h["y"]), e) >= fi.HOTSPOT_CLEAR
+
+
+def test_hotspot_skips_busy_narrow_aisle():
+    # 두 매대 사이 1.4m 통로로만 지나간다 — 붐벼도 매대를 더 두면 통로가 막혀서 추천하지 않는다
+    design = {"width": 10, "height": 8, "elements": [
+        {"id": "l", "kind": "counter", "label": "왼쪽", "x": 3.8, "y": 4, "w": 1, "h": 6},
+        {"id": "r", "kind": "counter", "label": "오른쪽", "x": 6.2, "y": 4, "w": 1, "h": 6}]}
+    tracks = [walk([[5, 7.8], [5, 0.2]]) for _ in range(6)]
+    assert fi.analyze(tracks_json(tracks), design, IMG, FLR)["hotspots"] == []
 
 
 def test_busy_spot_where_people_stop_is_golden():

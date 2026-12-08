@@ -262,10 +262,12 @@ export function mount(root, params = {}) {
             h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "매대별 추천"), h("span", { class: "t-tiny" }, `매대 앞 ${result.params.near_m}m · ${result.params.stop_s}초 이상 = 멈춤`)),
             sorted.length ? h("ul", { class: "ins-cards" }, ...sorted.map(card)) : h("p", { class: "t-small" }, "도면에 매대가 없어요. 배치 편집에서 매대를 놓아 주세요."),
           ),
-          result.hotspots.length ? h("section", { class: "panel ins-section" },
+          h("section", { class: "panel ins-section" },
             h("h2", { class: "t-h2" }, "매대를 더 둘 만한 자리"),
-            h("ol", { class: "ins-hot" }, ...result.hotspots.map((hs, i) => h("li", {}, h("b", { class: "num" }, `+${i + 1}`), h("span", { class: "t-small" }, hs.reason)))),
-          ) : null,
+            result.hotspots.length
+              ? h("ol", { class: "ins-hot" }, ...result.hotspots.map((hs, i) => h("li", {}, h("b", { class: "num" }, `+${i + 1}`), h("span", { class: "t-small" }, hs.reason))))
+              : h("p", { class: "t-small" }, "손님이 많이 지나간 자리는 모두 통로라, 매대를 더 두면 길이 막혀요. 지금 매대 자리 안에서 상품을 바꾸는 쪽을 권해요."),
+          ),
           productsPanel(),
           h("p", { class: "t-tiny ins-note" }, "영상에서 잰 동선만으로 정한 규칙 기반 추천이에요. 매출·구매 데이터는 아직 쓰지 않아요."),
         ),

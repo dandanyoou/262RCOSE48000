@@ -5,7 +5,7 @@ import { ELEMENT_KINDS } from "./data.js";
 import { DOOR_KINDS, ZONE_KINDS, bounds, rectGap, rectsOverlap, toBackendLayout, wallOf } from "./geometry.js";
 import { addStudioLights, buildStore, createStage, storeView } from "./miniature.js";
 import { buildNav } from "./sim.js";
-import { bumpLayout, resultStatus, saveNow, store } from "./store.js";
+import { bumpLayout, on, resultStatus, saveNow, store } from "./store.js";
 import { api } from "./api.js";
 import { $, h, icon, segmented, toast } from "./ui.js";
 
@@ -28,6 +28,7 @@ const KIND_STYLE = {
   shelf: { fill: "#EDEAE4", stroke: "#8C857A" },
 };
 const SNAP = 0.1, ALIGN = 0.15, MIN_AISLE = 0.9;
+const DRAG_START_PX = 4; // 누른 채 이만큼(화면 px) 움직여야 끌기로 본다 — 클릭할 때 손 떨림으로 요소가 밀리지 않게
 const IMG_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const IMG_MAX = 10 * 1024 * 1024, JSON_MAX = 2 * 1024 * 1024;
 const r1 = (v) => Math.round(v * 100) / 100;
@@ -41,6 +42,9 @@ export function mount(root, params = {}) {
   let mode = "2d";
   let history = [], future = [];
   let drag = null; // { type: move|resize|rotate|pan, ... }
+  // 집어 든 요소 — 선택된 요소를 한 번 더 누르면 버튼을 떼도 커서를 따라오고, 다시 누르면 내려놓는다.
+  // 맥 트랙패드의 "탭하여 클릭"처럼 누른 채로 끌기 어려운 환경을 위한 방법. { id, orig, start, before }
+  let carry = null;
   let guides = [];
   let issues = [];
   let stage3d = null, model3d = null;
@@ -438,8 +442,11 @@ export function mount(root, params = {}) {
       ? s("line", { class: "ed-guide", x1: gd.v, y1: -0.5, x2: gd.v, y2: H + 0.5, "stroke-width": 1.2 * px, "stroke-dasharray": `${5 * px} ${4 * px}` })
       : s("line", { class: "ed-guide", x1: -0.5, y1: gd.v, x2: W + 0.5, y2: gd.v, "stroke-width": 1.2 * px, "stroke-dasharray": `${5 * px} ${4 * px}` })));
     const marks = s("g", { class: "ed-gap" });
+    // 주의 표시가 많으면(실제 매장을 옮긴 도면처럼 통로가 빽빽할 때) 캔버스를 덮으니, 오류와 선택한 요소의 주의만 그린다. 전체 목록은 오른쪽에 있다.
+    const manyWarns = issues.filter((i) => i.level === "warn" && i.at && i.short).length > 8;
     for (const is of issues) {
       if (!is.at || !is.short) continue;
+      if (manyWarns && is.level === "warn" && !is.ids.includes(selected)) continue;
       const [x, y] = is.at;
       const color = is.level === "error" ? "#B9473F" : "#A8701C";
       const tw = (is.short.length * 11 + 26) * px, th = 20 * px;
@@ -458,17 +465,42 @@ export function mount(root, params = {}) {
     svg.replaceChildren(...[defs, outside, floor, image, grid, walls, dims, els, guideG, marks, scale].filter(Boolean));
   }
 
-  // 포인터: 요소 이동·크기·회전, 빈 곳 드래그는 화면 이동, 휠은 확대
+  // 포인터: 요소 이동·크기·회전, 빈 곳 드래그는 화면 이동, 휠은 확대.
+  // 요소 옮기기는 두 가지: 누른 채 끌기, 또는 선택된 요소를 한 번 더 눌러 집어 들고(커서를 따라옴) 다시 눌러 내려놓기.
+  const moveTo = (el, o, start, [x, y]) => {
+    el.x = snap(o.x + x - start[0]);
+    el.y = snap(o.y + y - start[1]);
+    guides = [];
+    alignSnap(el);
+  };
+  function dropCarry() {
+    const c = carry;
+    carry = null;
+    svg.classList.remove("is-carrying");
+    guides = [];
+    commit(c.before);
+    renderAll();
+  }
+  function cancelCarry() {
+    const el = L.elements.find((q) => q.id === carry.id);
+    if (el) Object.assign(el, carry.orig);
+    carry = null;
+    svg.classList.remove("is-carrying");
+    guides = [];
+    renderAll();
+  }
   svg.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     svg.focus({ preventScroll: true });
+    if (carry) { e.preventDefault(); dropCarry(); return; }
     const [x, y] = toSvg(e);
     const handle = e.target.closest("[data-handle]");
     const g = e.target.closest(".ed-el");
     if (g) {
       const el = L.elements.find((q) => q.id === g.dataset.id);
+      const wasSelected = selected === el.id;
       selected = el.id;
-      drag = { type: handle ? handle.dataset.handle : "move", id: el.id, start: [x, y], orig: { ...el }, before: snapshot(), moved: false };
+      drag = { type: handle ? handle.dataset.handle : "move", id: el.id, start: [x, y], at: [e.clientX, e.clientY], orig: { ...el }, before: snapshot(), moved: false, wasSelected };
     } else {
       selected = null;
       drag = { type: "pan", start: [e.clientX, e.clientY], vb: { ...vb } };
@@ -477,6 +509,14 @@ export function mount(root, params = {}) {
     renderAll();
   });
   svg.addEventListener("pointermove", (e) => {
+    if (carry) {
+      const el = L.elements.find((q) => q.id === carry.id);
+      moveTo(el, carry.orig, carry.start, toSvg(e));
+      issues = validate();
+      renderSvg();
+      renderStatus();
+      return;
+    }
     if (!drag) return;
     if (drag.type === "pan") {
       const k = vb.w / canvasWrap.clientWidth;
@@ -485,15 +525,14 @@ export function mount(root, params = {}) {
       renderSvg();
       return;
     }
+    if (!drag.moved && Math.hypot(e.clientX - drag.at[0], e.clientY - drag.at[1]) < DRAG_START_PX) return;
     const [x, y] = toSvg(e);
     const el = L.elements.find((q) => q.id === drag.id);
     const o = drag.orig;
     drag.moved = true;
     guides = [];
     if (drag.type === "move") {
-      el.x = snap(o.x + x - drag.start[0]);
-      el.y = snap(o.y + y - drag.start[1]);
-      alignSnap(el);
+      moveTo(el, o, drag.start, [x, y]);
     } else if (drag.type === "resize") {
       const rad = ((el.rot || 0) * Math.PI) / 180;
       const dx = x - el.x, dy = y - el.y;
@@ -509,16 +548,26 @@ export function mount(root, params = {}) {
     renderSvg();
     renderStatus();
   });
-  const endDrag = () => {
+  const endDrag = (e) => {
     if (!drag) return;
     const d = drag;
     drag = null;
     guides = [];
-    if (d.type !== "pan" && d.moved) commit(d.before);
-    else renderAll();
+    if (d.type !== "pan" && d.moved) return commit(d.before);
+    if (e?.type === "pointerup" && d.type === "move" && d.wasSelected) {
+      // 이미 선택된 요소를 클릭만 했다 → 집어 든다. 이제 버튼을 떼도 커서를 따라온다.
+      const el = L.elements.find((q) => q.id === d.id);
+      carry = { id: d.id, orig: { ...el }, start: d.start, before: d.before };
+      svg.classList.add("is-carrying");
+    }
+    renderAll();
   };
   svg.addEventListener("pointerup", endDrag);
   svg.addEventListener("pointercancel", endDrag);
+  // 집어 든 채 캔버스 밖(속성 패널 등)을 누르면 마지막 자리에 내려놓는다
+  const dropOutside = (e) => { if (carry && !svg.contains(e.target)) dropCarry(); };
+  document.addEventListener("pointerdown", dropOutside, true);
+  cleanups.push(() => document.removeEventListener("pointerdown", dropOutside, true));
   svg.addEventListener("wheel", (e) => {
     e.preventDefault();
     const [x, y] = toSvg(e);
@@ -559,7 +608,7 @@ export function mount(root, params = {}) {
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
     if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSel(); return; }
-    if (e.key === "Escape") { selected = null; renderAll(); return; }
+    if (e.key === "Escape") { if (carry) cancelCarry(); else { selected = null; renderAll(); } return; }
     if (e.key === "Tab" && !e.shiftKey && L.elements.length && selected !== L.elements.at(-1).id) {
       e.preventDefault(); // 캔버스 안에서 Tab으로 요소를 차례로 고른다
       const i = L.elements.findIndex((q) => q.id === selected);
@@ -650,6 +699,8 @@ export function mount(root, params = {}) {
       warns ? h("span", { class: "warn" }, icon("warning", 14), `주의 ${warns}`) : null,
       !issues.length ? h("span", { class: "ok" }, icon("check-circle", 14), "배치에 문제 없음") : null,
       h("span", {}, `${L.elements.length}개 요소 · ${r1(L.width)} × ${r1(L.height)}m`),
+      carry ? h("span", { class: "carry", title: "원하는 곳을 눌러 내려놓아요 · Esc 취소" }, icon("pin", 14), "커서를 따라와요 · 눌러서 내려놓기 · Esc 취소")
+        : selected ? h("span", { class: "hint", title: "누른 채 끌거나, 선택된 요소를 한 번 더 눌러 집어 들어요" }, "끌거나 한 번 더 눌러 집기") : null,
       h("span", { style: { flex: 1 } }),
       st === "stale" ? h("span", { class: "warn" }, icon("restart", 14), "시뮬레이션 결과가 오래됐어요 · 다시 실행 필요") : st === "none" ? h("span", {}, "아직 시뮬레이션 전") : h("span", { class: "ok" }, icon("check", 14), "결과가 최신이에요"),
     ].filter(Boolean));
@@ -666,6 +717,14 @@ export function mount(root, params = {}) {
     clearTimeout(rebuildTimer);
     if (mode === "3d") rebuildTimer = setTimeout(rebuild3d, 120);
   }
+
+  // 다른 창의 저장 때문에 서버 쪽 배치안을 받아 왔다 — 들고 있던 선택·되돌리기 기록은 버린다
+  cleanups.push(on((topic, slot) => {
+    if (topic !== "layout-replaced" || slot !== id) return;
+    selected = null; carry = null; drag = null; history = []; future = [];
+    svg.classList.remove("is-carrying");
+    renderAll();
+  }));
 
   const ro = new ResizeObserver(() => { if (!drag) { fitView(); renderSvg(); } });
   ro.observe(canvasWrap);

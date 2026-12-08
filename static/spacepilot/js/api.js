@@ -21,12 +21,12 @@ export const api = {
     const r = await fetch(url, { ...opts, headers: { Accept: "application/json", ...(opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}), ...opts.headers } });
     let body = null;
     try { body = await r.json(); } catch { /* 빈 응답 */ }
-    if (!r.ok) throw new Error(body?.error || `서버 오류 (${r.status})`);
+    if (!r.ok) throw Object.assign(new Error(body?.error || `서버 오류 (${r.status})`), { status: r.status, body });
     return body;
   },
 
-  saveLayout(slot, design, backend) {
-    return this.json(`/api/layouts/${slot}`, { method: "PUT", body: JSON.stringify({ design, backend }) });
+  saveLayout(slot, design, backend, baseVersion) {
+    return this.json(`/api/layouts/${slot}`, { method: "PUT", body: JSON.stringify({ design, backend, base_version: baseVersion ?? null }) });
   },
 
   uploadFloorImage(slot, file) {

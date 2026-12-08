@@ -305,6 +305,11 @@ def create_app(database_uri=None, instance_path=None):
         layout_name = str(design.get("name") or f"{slot}안")[:200]
 
         layout = _slot_layout(slot)
+        # 창(탭)마다 배치안을 메모리에 들고 통째로 저장한다. 오래전에 연 창이 저장하면 다른 창에서
+        # 방금 옮긴 배치를 덮어써서, 화면이 마지막으로 받은 버전(base_version)이 지금과 다르면 거절한다.
+        base = body.get("base_version")
+        if layout is not None and base is not None and base != layout.version:
+            return jsonify({"error": "다른 창에서 이 배치안이 먼저 바뀌었습니다.", "layout": _design_payload(layout)}), 409
         if layout is None:
             venue = Venue(name=venue_name, width=width, height=height)
             db.session.add(venue)

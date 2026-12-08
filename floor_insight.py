@@ -26,6 +26,8 @@ STOP_MIN = 2.0      # 매대 앞에서 이만큼(초) 이상 멈추면 "멈춘 �
 MARGIN = 0.6        # 도면 밖으로 이만큼까지는 맞춤 오차로 보고 안쪽으로 붙인다
 DOOR_CLEAR = 1.5    # 빈 자리 추천에서 문 앞 이 거리는 뺀다 (통로라서)
 HOTSPOT_GAP = 2.0   # 빈 자리 추천끼리 최소 간격(m)
+HOTSPOT_CLEAR = 1.5  # 빈 자리 추천: 둘레 이만큼(m)이 비어 있어야 한다 — 매대(≈1m)를 두고도 양옆에 통로가 남게.
+                     # 이게 없으면 주 통로 한가운데(사람이 많이 지나가서 붐비는 자리)를 추천한다
 MAX_PATHS = 150     # 화면에 그릴 동선 수 상한
 
 DISPLAY_KINDS = {"counter", "experience", "photo", "rack", "table", "shelf"}
@@ -79,6 +81,14 @@ def project(H, pts):
     with np.errstate(divide="ignore", invalid="ignore"):
         out = h[:, :2] / h[:, 2:3]
     return out
+
+
+def rect_dist(p, e):
+    """점에서 회전된 직사각형(요소 e)까지 거리. 안쪽이면 0."""
+    a = math.radians(e.get("rot") or 0)
+    dx, dy = p[0] - e["x"], p[1] - e["y"]
+    lx, ly = dx * math.cos(a) + dy * math.sin(a), -dx * math.sin(a) + dy * math.cos(a)
+    return math.hypot(max(abs(lx) - e["w"] / 2, 0), max(abs(ly) - e["h"] / 2, 0))
 
 
 def near_mask(pts, e, pad):
@@ -160,7 +170,7 @@ def analyze(tracks_json, design, image_points, floor_points, products=(), camera
 
     _classify(stats)
     _assign_products(stats, products)
-    hotspots = _hotspots(visits, elements, cols, rows)
+    hotspots = _hotspots(visits, elements, cols, rows, W, D)
 
     warnings = []
     if camera_moved:
@@ -228,8 +238,8 @@ def _assign_products(stats, products):
         best["products"].append(name)
 
 
-def _hotspots(visits, elements, cols, rows):
-    """매대가 없는데 손님이 많이 지나간 칸 — 매대를 하나 더 둘 만한 자리."""
+def _hotspots(visits, elements, cols, rows, W, D):
+    """매대가 없는데 손님이 많이 지나간 칸 — 매대를 하나 더 둘 만한 자리. 둘레가 넉넉히 빈 곳만."""
     nz = visits[visits > 0]
     if not len(nz):
         return []
@@ -245,6 +255,10 @@ def _hotspots(visits, elements, cols, rows):
             p = np.array([[(c + 0.5) * CELL, (r + 0.5) * CELL]])
             if any(near_mask(p, e, NEAR)[0] for e in occupied) or any(near_mask(p, e, DOOR_CLEAR)[0] for e in doors):
                 continue
+            x, y = p[0]
+            room = min([x, W - x, y, D - y] + [rect_dist((x, y), e) for e in occupied])
+            if room < HOTSPOT_CLEAR:
+                continue
             cands.append((v, float(p[0, 0]), float(p[0, 1])))
     picked = []
     for v, x, y in sorted(cands, reverse=True):
@@ -253,5 +267,5 @@ def _hotspots(visits, elements, cols, rows):
         if len(picked) == 3:
             break
     return [{"x": round(x, 2), "y": round(y, 2), "visits": v,
-             "reason": f"매대가 없는데 손님 {v}명이 지나간 자리예요. 통로를 막지 않는다면 매대를 하나 더 두기 좋아요."}
+             "reason": f"매대가 없는데 손님 {v}명이 지나간 자리예요. 둘레가 {HOTSPOT_CLEAR}m 넘게 비어 있어 매대를 하나 더 둬도 통로가 남아요."}
             for v, x, y in picked]
