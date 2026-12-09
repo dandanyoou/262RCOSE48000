@@ -44,7 +44,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from ultralytics import YOLO
 
 HERE = Path(__file__).parent
 MAX_SIDE = 1280         # 긴 변이 이보다 크면 줄여서 처리한다 (4K 폰 영상 대비)
@@ -64,6 +63,7 @@ STITCH_NEAR_U = (0.15, 0.02)  # 잇기: 예상 위치와의 허용 오차 = 0.15
 STATIC_MIN = 0.6        # 프레임의 이 비율 이상이 빈 배경과 같아야 "카메라 고정"으로 본다
 FIXTURE_DIFF = 8        # 빈 매장 배경과의 밝기 차(0~255)가 이보다 작으면 사람이 아니라 진열물
 STAFF_MIN_FRACTION = 0.2  # 상의 영역에서 직원 색이 차지하는 비율이 이 이상이면 직원
+STAFF_GAP = 3            # 직원 색 구간 안에서 이만큼(처리 프레임)까지는 색이 안 잡혀도 이어진 것으로 본다 (잠깐 가려짐)
 
 
 def color_of(track_id):
@@ -308,13 +308,14 @@ def torso(frame, b):
 
 
 def look(clip, tracks, bg):
-    """동선마다 겉모습을 잰다. 반환: [{"bg_diff": 배경과의 차, "colors": {색: 상의에서 차지하는 비율}}]
-    둘 다 프레임별 값의 중앙값 — 잠깐 가려지거나 남이 지나가도 흔들리지 않게."""
+    """동선마다 겉모습을 잰다. 반환: [{"bg_diff": 배경과의 차, "colors": {색: 상의에서 차지하는 비율},
+    "by_frame": {프레임: {색: 비율}}}] — 앞의 둘은 프레임별 값의 중앙값(잠깐 가려지거나 남이 지나가도
+    흔들리지 않게), by_frame은 동선 안에서 사람이 바뀐 곳을 찾는 데 쓴다."""
     by_frame = defaultdict(list)
     for i, fr in enumerate(tracks):
         for ff, b in fr.items():
             by_frame[ff].append((i, b))
-    diffs, fracs = defaultdict(list), defaultdict(list)
+    diffs, fracs, frames = defaultdict(list), defaultdict(list), defaultdict(list)
     for f, frame in clip:
         for i, b in by_frame.get(f, []):
             crop = torso(frame, b) if seen(b) else np.empty(0)
@@ -323,13 +324,15 @@ def look(clip, tracks, bg):
             diffs[i].append(float(np.abs(crop.astype(np.int16) - torso(bg, b).astype(np.int16)).mean()))
             hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
             fracs[i].append([float(color_mask(hsv, c).mean()) for c in COLORS])
+            frames[i].append(f)
     out = []
     for i in range(len(tracks)):
         if not diffs[i]:
-            out.append({"bg_diff": 255.0, "colors": dict.fromkeys(COLORS, 0.0)})
+            out.append({"bg_diff": 255.0, "colors": dict.fromkeys(COLORS, 0.0), "by_frame": {}})
             continue
         out.append({"bg_diff": float(np.median(diffs[i])),
-                    "colors": dict(zip(COLORS, np.median(np.array(fracs[i]), axis=0).tolist()))})
+                    "colors": dict(zip(COLORS, np.median(np.array(fracs[i]), axis=0).tolist())),
+                    "by_frame": {f: dict(zip(COLORS, v)) for f, v in zip(frames[i], fracs[i])}})
     return out
 
 
@@ -459,6 +462,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     clip = Clip(args.video, args.fps, args.max_seconds)
     print(f"영상 {clip.W}x{clip.H} · 초당 {clip.fps:.1f}장 처리 · 약 {clip.n}프레임" + (" (앞부분만)" if clip.truncated else ""))
+    from ultralytics import YOLO   # 무거워서 실제로 돌릴 때만 — 판정 함수만 쓰는 테스트는 없어도 된다
     model = YOLO(args.model)
     imgsz = pick_imgsz(clip, model, args.conf, args.device) if args.imgsz == "auto" else int(args.imgsz)
     raw, bg_samples = track_video(clip, model, args.tracker, imgsz, args.conf, args.device, args.progress)
@@ -470,15 +474,62 @@ def main():
     report(clip, out, tracks, st, bg, args.staff_color, args.progress)
 
 
+def split_by_color(track, color, min_len, threshold=STAFF_MIN_FRACTION, gap=STAFF_GAP):
+    """한 동선에서 직원 색 상의가 이어서 보인 구간을 떼어 낸다. 반환: (직원 조각들, 나머지 조각들)
+
+    붐비는 매장에서는 트래커가 옆 사람에게 같은 ID를 넘겨, 동선 하나에 여러 사람이 이어
+    붙는다(처리 프레임이 성길수록 잦다). 동선 전체의 중앙값으로만 보면 그 안에 또렷이 보인
+    직원이 묻힌다. 그래서 직원 색이 min_len장 넘게(중간에 gap장까지 빠져도) 이어진 구간은
+    직원 조각으로, 그 앞뒤는 다른 사람의 조각으로 본다. 나머지 조각도 min_len장 미만이면 버린다.
+    color: {프레임: 그 프레임 상의에서 직원 색 비율} — 실제로 잰 프레임만 들어 있다."""
+    runs, start, last, hits, miss = [], None, None, 0, 0
+    for f in sorted(color):
+        if color[f] >= threshold:
+            if start is None:
+                start, hits = f, 0
+            last, hits, miss = f, hits + 1, 0
+        elif start is not None:
+            miss += 1
+            if miss > gap:
+                if hits >= min_len:
+                    runs.append((start, last))
+                start, miss = None, 0
+    if start is not None and hits >= min_len:
+        runs.append((start, last))
+
+    staff = [{f: b for f, b in track.items() if s <= f <= e} for s, e in runs]
+    rest, cur = [], {}
+    for f in sorted(track):
+        if any(s <= f <= e for s, e in runs):
+            if cur:
+                rest.append(cur)
+            cur = {}
+        else:
+            cur[f] = track[f]
+    if cur:
+        rest.append(cur)
+    rest = [p for p in rest if sum(seen(b) for b in p.values()) >= min_len]
+    return staff, rest
+
+
 def report(clip, out, tracks, st, bg, staff_color=None, progress=False):
     """겉모습으로 진열물·직원을 가른 뒤 그리고 요약을 남긴다."""
     say(progress, "look", 0)
     cv2.imwrite(str(out / "bg.jpg"), bg, [cv2.IMWRITE_JPEG_QUALITY, 90])
     looks = look(clip, tracks, bg)
     people = [(fr, lk) for fr, lk in zip(tracks, looks) if lk["bg_diff"] >= FIXTURE_DIFF]
-    kept = {i + 1: fr for i, (fr, _) in enumerate(people)}
-    staff = frozenset(i + 1 for i, (_, lk) in enumerate(people)
-                      if staff_color and lk["colors"][staff_color] >= STAFF_MIN_FRACTION)
+    paths = []   # (동선, 직원인가)
+    for fr, lk in people:
+        if not staff_color:
+            paths.append((fr, False))
+        elif lk["colors"][staff_color] >= STAFF_MIN_FRACTION:   # 동선 내내 직원 색 — 통째로 직원
+            paths.append((fr, True))
+        else:   # 다른 사람과 이어 붙은 동선 안에 직원이 섞였으면 그 구간만 떼어 낸다
+            pieces, rest = split_by_color(fr, {f: c[staff_color] for f, c in lk["by_frame"].items()}, MIN_TRACK_FRAMES)
+            paths += [(p, True) for p in pieces] + ([(p, False) for p in rest] if pieces else [(fr, False)])
+    paths.sort(key=lambda x: min(x[0]))
+    kept = {i + 1: fr for i, (fr, _) in enumerate(paths)}
+    staff = frozenset(i + 1 for i, (_, is_staff) in enumerate(paths) if is_staff)
     per_frame, lens = render(clip, out, kept, bg, staff,
                              f"staff = {staff_color} top (assumed)" if staff_color else "", progress)
     if staff:
@@ -489,7 +540,7 @@ def report(clip, out, tracks, st, bg, staff_color=None, progress=False):
         "seconds": round(clip.n / clip.fps, 1), "truncated": clip.truncated, "imgsz": st["imgsz"],
         "person_px": st["person_px"],
         "paths": len(kept) - len(staff), "staff_paths": len(staff), "staff_color": staff_color,
-        "fixtures_dropped": len(tracks) - len(kept),
+        "fixtures_dropped": len(tracks) - len(people),
         "avg_people": round(float(np.mean(per_frame)), 1) if per_frame else 0.0,
         "peak_people": int(max(per_frame, default=0)),
         "median_path_seconds": round(float(np.median(lens)) / clip.fps, 1) if lens else 0.0,
