@@ -32,7 +32,7 @@ const DRAG_START_PX = 4; // 누른 채 이만큼(화면 px) 움직여야 끌기�
 const IMG_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const IMG_MAX = 10 * 1024 * 1024, JSON_MAX = 2 * 1024 * 1024;
 const r1 = (v) => Math.round(v * 100) / 100;
-const snap = (v, step = SNAP) => Math.round(v / step) * step;
+const snap = (v, step = SNAP) => r1(Math.round(v / step) * step); // r1: 87 * 0.1 = 8.700000000000001 같은 꼬리를 없앤다
 
 export function mount(root, params = {}) {
   const S = store.seller;
@@ -74,6 +74,7 @@ export function mount(root, params = {}) {
   root.append(h("div", { class: "ed" }, palette, h("section", { class: "ed-main" }, note, toolbar, canvasWrap, status), props));
 
   const uploadState = { error: null, highlighted: false };
+  const floorImg = () => S.floorImages[id]; // 지금 편집하는 배치안에 깐 도면 이미지
 
   // ── 왼쪽 ──
   function renderPalette() {
@@ -98,7 +99,7 @@ export function mount(root, params = {}) {
           h("label", { class: "field" }, h("span", { class: "field-hint" }, "가로"), h("span", { class: "input-group" }, wIn, h("span", { class: "unit" }, "m"))),
           h("label", { class: "field" }, h("span", { class: "field-hint" }, "세로"), h("span", { class: "input-group" }, hIn, h("span", { class: "unit" }, "m"))),
         ),
-        h("p", { class: "field-hint" }, S.floorImage ? "도면 이미지는 가로·세로에 맞춰 늘어나요. 벽 끝에 맞춰 자른 도면을 올려 주세요." : "실측 치수를 입력하면 격자 1칸이 1m가 돼요."),
+        h("p", { class: "field-hint" }, floorImg() ? "도면 이미지는 가로·세로에 맞춰 늘어나요. 벽 끝에 맞춰 자른 도면을 올려 주세요." : "실측 치수를 입력하면 격자 1칸이 1m가 돼요."),
       ),
       h("div", { class: "pal-group" },
         h("span", { class: "field-label" }, "공간 요소 추가", h("span", { class: "field-hint" }, "끌어다 놓거나 클릭")),
@@ -125,14 +126,14 @@ export function mount(root, params = {}) {
         h("p", { class: "empty-body", style: { margin: 0 } }, uploadState.error),
         h("label", { class: "btn btn-secondary btn-sm", for: "ed-file" }, "다른 파일 선택"),
       );
-    } else if (S.floorImage) {
+    } else if (floorImg()) {
       zone.append(
-        h("img", { class: "ed-upload-thumb", src: S.floorImage.url, alt: `업로드한 도면 ${S.floorImage.name}` }),
-        h("p", { class: "t-small", style: { margin: 0 } }, h("b", { style: { color: "var(--ink)" } }, S.floorImage.name), ` · ${S.floorImage.w}×${S.floorImage.h}px`),
+        h("img", { class: "ed-upload-thumb", src: floorImg().url, alt: `업로드한 도면 ${floorImg().name}` }),
+        h("p", { class: "t-small", style: { margin: 0 } }, h("b", { style: { color: "var(--ink)" } }, floorImg().name), floorImg().w ? ` · ${floorImg().w}×${floorImg().h}px` : ""),
         h("div", { class: "row-gap" },
           h("label", { class: "btn btn-ghost btn-sm", for: "ed-file" }, "바꾸기"),
           h("button", { class: "btn btn-ghost btn-sm", onclick: () => {
-            S.floorImage = null;
+            delete S.floorImages[id];
             renderAll();
             if (api.online) api.removeFloorImage(id).catch((e) => toast(`서버에서 도면을 빼지 못했어요: ${e.message}`, { tone: "danger" }));
           } }, "도면 빼기"),
@@ -182,17 +183,18 @@ export function mount(root, params = {}) {
       return;
     }
     const url = URL.createObjectURL(file);
+    const slotAtUpload = id; // 올리는 사이에 다른 배치안으로 바꿔도 올린 배치안에 붙인다
     const img = new Image();
     img.onload = () => {
-      if (S.floorImage?.url?.startsWith("blob:")) URL.revokeObjectURL(S.floorImage.url);
-      S.floorImage = { url, name: file.name, w: img.naturalWidth, h: img.naturalHeight };
+      if (S.floorImages[slotAtUpload]?.url?.startsWith("blob:")) URL.revokeObjectURL(S.floorImages[slotAtUpload].url);
+      S.floorImages[slotAtUpload] = { url, name: file.name, w: img.naturalWidth, h: img.naturalHeight };
       S.progress.space = true;
       renderAll();
       toast("도면을 깔았어요. 실측 가로·세로를 입력해 축척을 맞춰 주세요.", { tone: "success" });
       if (api.online) {
-        saveNow(id)
-          .then(() => api.uploadFloorImage(id, file))
-          .then((row) => { if (S.floorImage?.url === url) S.floorImage.server = row.floor_image_url; })
+        saveNow(slotAtUpload)
+          .then(() => api.uploadFloorImage(slotAtUpload, file))
+          .then((row) => { if (S.floorImages[slotAtUpload]?.url === url) S.floorImages[slotAtUpload].server = row.floor_image_url; })
           .catch((e) => toast(`도면을 서버에 저장하지 못했어요: ${e.message}`, { tone: "danger" }));
       }
     };
@@ -289,7 +291,7 @@ export function mount(root, params = {}) {
   function rebuild3d() {
     if (!stage3d) return;
     if (model3d) stage3d.scene.remove(model3d.root);
-    model3d = buildStore(L, { floorImage: S.floorImage?.url });
+    model3d = buildStore(L, { floorImage: floorImg()?.url });
     stage3d.scene.add(model3d.root);
   }
 
@@ -307,11 +309,26 @@ export function mount(root, params = {}) {
     const before = snapshot();
     const [w, hh] = k.size;
     let x = at ? at[0] : L.width / 2, y = at ? at[1] : L.height / 2;
-    if (!at) { // 비어 있는 자리를 찾아 놓는다
-      for (let r = 0; r < 12; r++) {
-        const probe = { x: x + (r % 4) * 1.5 - 2, y: y + Math.floor(r / 4) * 1.5 - 1.5, w, h: hh, rot: 0 };
-        if (!L.elements.some((e) => !DOOR_KINDS.has(e.kind) && rectsOverlap(probe, e))) { x = probe.x; y = probe.y; break; }
+    if (!at) {
+      // 가운데에서 가까운 빈자리를 바닥 전체에서 찾는다. 둘레에 통로(MIN_AISLE)가 남는 자리를 먼저,
+      // 그런 자리가 없을 만큼 빽빽하면 겹치지만 않는 자리에 놓는다. 그것도 없으면 가운데(겹침 오류로 보임).
+      const obstacles = L.elements.filter((e) => !DOOR_KINDS.has(e.kind));
+      const spots = [];
+      for (let py = hh / 2; py <= L.height - hh / 2 + 1e-6; py += SNAP * 5) {
+        for (let px = w / 2; px <= L.width - w / 2 + 1e-6; px += SNAP * 5) spots.push({ x: snap(px), y: snap(py), w, h: hh, rot: 0 });
       }
+      spots.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+      const clearOf = (p, gap) => obstacles.every((e) => !rectsOverlap(p, e) && rectGap(p, e).dist >= gap);
+      // 겹치지만 않는 자리는 통로를 막을 수 있어서, 놓아 봤을 때 막히는 길이 늘지 않는 자리를 고른다
+      const blocked = () => buildNav(L).problems.length;
+      const base = blocked();
+      const keepsPaths = (p) => { L.elements.push({ ...p, id: "_probe", kind }); const n = blocked(); L.elements.pop(); return n <= base; };
+      const spot = spots.find((p) => clearOf(p, MIN_AISLE))
+        || spots.filter((p) => clearOf(p, 0.01)).slice(0, 80).find(keepsPaths);
+      const fallback = spot ? null : spots.find((p) => clearOf(p, 0.01));
+      const at_ = spot || fallback;
+      if (at_) { x = at_.x; y = at_.y; }
+      if (!spot) toast(`${k.label}을(를) 통로를 막지 않고 둘 빈자리가 없어요. 놓인 자리에서 끌어 옮기거나 다른 매대를 줄여 주세요.`, { tone: "warn" });
     }
     if (DOOR_KINDS.has(kind)) y = L.height - hh / 2; // 문은 앞벽에 붙여서 시작
     const n = L.elements.filter((e) => e.kind === kind).length + 1;
@@ -411,7 +428,7 @@ export function mount(root, params = {}) {
     for (let y = 0; y <= H + 1e-6; y += 1) grid.append(s("line", { x1: 0, y1: y, x2: W, y2: y, stroke: y % 5 === 0 ? "#D5CEC2" : "#E4DED4", "stroke-width": px }));
     const outside = s("path", { d: `M${vb.x} ${vb.y}h${vb.w}v${vb.h}h${-vb.w}z M0 0v${H}h${W}v${-H}z`, fill: "url(#ed-out)", "fill-rule": "evenodd", "aria-hidden": "true" });
     const floor = s("rect", { x: 0, y: 0, width: W, height: H, fill: "#FBFAF7", class: drag?.type === "move" ? "ed-floor is-target" : "ed-floor" });
-    const image = S.floorImage ? s("image", { href: S.floorImage.url, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: 0.55 }) : null;
+    const image = floorImg() ? s("image", { href: floorImg().url, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: 0.55 }) : null;
     const walls = s("rect", { x: -0.08, y: -0.08, width: W + 0.16, height: H + 0.16, fill: "none", stroke: "#3B3734", "stroke-width": 0.16 });
     const dims = s("g", { fill: "#7B7F87", "font-size": 13 * px, "font-family": "var(--font)", "aria-hidden": "true" },
       s("text", { x: W / 2, y: -0.45, "text-anchor": "middle" }, `${r1(W)}m`),
@@ -605,10 +622,18 @@ export function mount(root, params = {}) {
 
   svg.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
+    if (carry) {
+      // 집어 든 동안에는 내려놓기(Enter)와 취소(Esc)만 받는다. 삭제·되돌리기가 들고 있는 요소를 없애면
+      // 커서가 사라진 요소를 끌게 된다.
+      if (e.key === "Escape") cancelCarry();
+      else if (e.key === "Enter") dropCarry();
+      if (e.key !== "Tab") e.preventDefault();
+      return;
+    }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
     if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSel(); return; }
-    if (e.key === "Escape") { if (carry) cancelCarry(); else { selected = null; renderAll(); } return; }
+    if (e.key === "Escape") { selected = null; renderAll(); return; }
     if (e.key === "Tab" && !e.shiftKey && L.elements.length && selected !== L.elements.at(-1).id) {
       e.preventDefault(); // 캔버스 안에서 Tab으로 요소를 차례로 고른다
       const i = L.elements.findIndex((q) => q.id === selected);

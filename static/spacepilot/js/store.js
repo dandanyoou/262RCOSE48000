@@ -19,7 +19,7 @@ export const store = {
     // layoutId → { result, settingsKey, layoutVersion }
     results: {},
     layoutVersion: { A: 1, B: 1 },
-    floorImage: null, // { url, name, w, h } 업로드한 도면 (object URL)
+    floorImages: {}, // slot → { url, name, w, h } 배치안마다 따로 깐 도면 이미지
     progress: { space: true, layout: true, simulate: false, compare: false },
     // 서버 저장 상태: offline(서버 없음) | saved | saving | error
     sync: { state: "offline", error: null, at: null },
@@ -89,7 +89,7 @@ export async function hydrate() {
       S.layouts[slot] = { ...S.layouts[slot], ...row.design, id: slot, updatedAt: Date.parse(row.updated_at) || Date.now() };
       S.serverId[slot] = row.server_id;
       S.serverVersion[slot] = row.version;
-      if (row.floor_image_url && slot === S.activeLayout) S.floorImage = { url: row.floor_image_url, name: row.floor_image_url.split("/").pop().replace(/^[0-9a-f]{32}_/, ""), w: 0, h: 0, server: true };
+      if (row.floor_image_url) S.floorImages[slot] = { url: row.floor_image_url, name: row.floor_image_url.split("/").pop().replace(/^[0-9a-f]{32}_/, ""), w: 0, h: 0, server: true };
     } else {
       await saveNow(slot);
     }
@@ -98,9 +98,25 @@ export async function hydrate() {
 }
 
 const timers = {};
-export async function saveNow(slot) {
-  if (!api.online) return;
+// 한 창의 저장은 배치안마다 하나씩 차례로 보낸다. 앞 저장의 응답(새 버전)을 받기 전에 다음 저장이 나가면
+// 예전 base_version을 들고 가서 자기 자신과 충돌(409)하고, 방금 옮긴 배치를 버리게 된다.
+const inflight = {}; // slot → 진행 중인 저장
+const again = {};    // slot → 저장하는 사이에 또 바뀌어서, 끝나면 한 번 더 저장
+export function saveNow(slot) {
+  if (!api.online) return Promise.resolve();
   clearTimeout(timers[slot]);
+  if (inflight[slot]) { again[slot] = true; return inflight[slot]; }
+  inflight[slot] = (async () => {
+    try {
+      do { again[slot] = false; } while ((await saveOnce(slot)) !== "conflict" && again[slot]);
+    } finally {
+      inflight[slot] = null;
+    }
+  })();
+  return inflight[slot];
+}
+
+async function saveOnce(slot) {
   const L = store.seller.layouts[slot];
   setSync("saving");
   try {
@@ -119,7 +135,7 @@ export async function saveNow(slot) {
       emit("layout-replaced", slot);
       setSync("saved");
       toast("다른 창에서 먼저 바뀐 배치안을 불러왔어요. 이 창에서 방금 한 변경은 저장되지 않았어요.", { tone: "warn", duration: 6000 });
-      return;
+      return "conflict";
     }
     setSync("error", e.message);
   }

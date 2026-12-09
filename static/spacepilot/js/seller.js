@@ -68,7 +68,7 @@ export function mount(root, params = {}) {
     if (model) { stage.scene.remove(model.root); disposeTree(model.root); }
     stage.labels.clear();
     const L = S.layouts[S.activeLayout];
-    model = buildStore(L, { floorImage: S.floorImage?.url });
+    model = buildStore(L, { floorImage: S.floorImages[S.activeLayout]?.url });
     stage.scene.add(model.root);
     const r = currentResult();
     if (r?.ok) {
@@ -179,8 +179,9 @@ export function mount(root, params = {}) {
   // ── 왼쪽: 프로젝트 / 진행 / 최근 ──
   function renderLeft() {
     const dday = daysBetween(TODAY, PROJECT.openDate);
+    const AL = S.layouts[S.activeLayout]; // 크기는 고정값이 아니라 지금 보는 배치안 도면에서
     const steps = [
-      { key: "space", label: "공간 등록", desc: `${PROJECT.width} × ${PROJECT.height}m 도면`, href: "#/seller/editor?upload=1" },
+      { key: "space", label: "공간 등록", desc: `${AL.width} × ${AL.height}m 도면`, href: "#/seller/editor?upload=1" },
       { key: "layout", label: "배치 편집", desc: "A안 · B안 2개", href: "#/seller/editor" },
       { key: "simulate", label: "시뮬레이션", desc: simDesc(), href: null },
       { key: "compare", label: "배치 비교", desc: "A안 vs B안", href: "#/seller/compare" },
@@ -194,8 +195,8 @@ export function mount(root, params = {}) {
         h("h1", { class: "t-title" }, PROJECT.name),
         h("p", { class: "t-small sd-place" }, icon("pin", 14), PROJECT.place),
         h("div", { class: "sd-facts" },
-          h("span", {}, `${PROJECT.width} × ${PROJECT.height}m`),
-          h("span", {}, `${PROJECT.width * PROJECT.height}㎡`),
+          h("span", {}, `${AL.width} × ${AL.height}m`),
+          h("span", {}, `${Math.round(AL.width * AL.height)}㎡`),
           h("span", {}, `오픈 D-${dday}`),
         ),
       ),
@@ -460,7 +461,7 @@ export function mount(root, params = {}) {
         h("div", { class: "section-head" }, h("h3", { class: "t-h3" }, "전체 결과에서 눈여겨볼 시점"), h("span", { class: "t-tiny" }, "누르면 그 시점으로 이동")),
         h("ul", { class: "moments" },
           moment(`입구 주변 ${ent.label}`, `반경 3m 평균 ${sm.entrancePeak.toFixed(2)}명/㎡`, sm.entrancePeakFrame * r.rec, ent.icon, `level-${ent.key}`),
-          moment(`최대 ${fmtNum(sm.peakInside)}명 동시 체류`, `면적당 ${(sm.peakInside / (PROJECT.width * PROJECT.height)).toFixed(2)}명/㎡`, sm.peakInsideFrame * r.rec, "users"),
+          moment(`최대 ${fmtNum(sm.peakInside)}명 동시 체류`, `면적당 ${(sm.peakInside / (S.layouts[S.activeLayout].width * S.layouts[S.activeLayout].height)).toFixed(2)}명/㎡`, sm.peakInsideFrame * r.rec, "users"),
           worstQ?.peakQueue ? moment(`${worstQ.label} 대기 최대 ${worstQ.peakQueue}명`, `대기 포기 ${worstQ.abandons}건`, worstQ.peakQueueFrame * r.rec, "warning") : null,
           sm.peakOutside ? moment(`입장 대기 최대 ${sm.peakOutside}명`, "입구 안쪽이 꽉 차서 밖에서 기다림", sm.peakOutsideFrame * r.rec, "door-in") : null,
         ),
