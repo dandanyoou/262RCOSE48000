@@ -311,3 +311,41 @@ def test_api_save_rejects_stale_window(client):
     assert stale.status_code == 409 and stale.get_json()["layout"]["version"] == v1 + 1
     assert _save_design(client).status_code == 200   # base_version 없이 보내는 예전 클라이언트는 그대로
 
+
+
+# Regression: ISSUE-005 — 두 창이 같은 base_version으로 동시에 저장하면 둘 다 통과해 한쪽 배치가 사라졌다
+# Found by /qa on 2026-12-09
+# Report: .gstack/qa-reports/qa-report-127-0-0-1-2026-12-09.md
+def test_api_save_concurrent_windows_only_one_wins(tmp_path, monkeypatch):
+    import threading
+    import sqlalchemy as sa
+
+    test_app = app_module.create_app(database_uri=f"sqlite:///{tmp_path / 'race.db'}", instance_path=str(tmp_path))
+    with test_app.test_client() as c:
+        v1 = c.put("/api/layouts/A", json={"design": DESIGN, "backend": SIMPLE_LAYOUT}).get_json()["version"]
+
+    # 두 요청이 모두 버전을 읽고 확인을 통과한 뒤, 버전을 올리는 순간에 만나게 한다
+    gate = threading.Barrier(2, timeout=5)
+    real_execute = app_module.db.session.execute
+
+    def execute(stmt, *a, **kw):
+        if isinstance(stmt, sa.Update):
+            gate.wait()
+        return real_execute(stmt, *a, **kw)
+
+    monkeypatch.setattr(app_module.db.session, "execute", execute)
+    codes = []
+
+    def save(label):
+        design = dict(DESIGN, name=label)
+        with test_app.test_client() as c:
+            codes.append(c.put("/api/layouts/A", json={"design": design, "backend": SIMPLE_LAYOUT, "base_version": v1}).status_code)
+
+    threads = [threading.Thread(target=save, args=(f"창 {i}",)) for i in (1, 2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert sorted(codes) == [200, 409]
+    with test_app.test_client() as c:
+        assert c.get("/api/layouts").get_json()["layouts"]["A"]["version"] == v1 + 1

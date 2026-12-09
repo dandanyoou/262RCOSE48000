@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import sqlalchemy as sa
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 from werkzeug.utils import secure_filename
 
@@ -308,8 +309,23 @@ def create_app(database_uri=None, instance_path=None):
         # 창(탭)마다 배치안을 메모리에 들고 통째로 저장한다. 오래전에 연 창이 저장하면 다른 창에서
         # 방금 옮긴 배치를 덮어써서, 화면이 마지막으로 받은 버전(base_version)이 지금과 다르면 거절한다.
         base = body.get("base_version")
-        if layout is not None and base is not None and base != layout.version:
-            return jsonify({"error": "다른 창에서 이 배치안이 먼저 바뀌었습니다.", "layout": _design_payload(layout)}), 409
+        stale = lambda: (jsonify({"error": "다른 창에서 이 배치안이 먼저 바뀌었습니다.", "layout": _design_payload(layout)}), 409)
+        if layout is not None:
+            cur = layout.version or 1
+            if base is not None and base != cur:
+                return stale()
+            # 버전 확인과 올리기를 한 문장으로 — 두 창이 같은 버전을 들고 동시에 저장하면 하나만 통과한다.
+            claimed = db.session.execute(
+                sa.update(Layout)
+                .where(Layout.id == layout.id,
+                       Layout.version == layout.version if layout.version is not None else Layout.version.is_(None))
+                .values(version=cur + 1)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if not claimed:
+                db.session.rollback()
+                db.session.refresh(layout)
+                return stale()
         if layout is None:
             venue = Venue(name=venue_name, width=width, height=height)
             db.session.add(venue)
@@ -322,7 +338,7 @@ def create_app(database_uri=None, instance_path=None):
             layout.venue.name, layout.venue.width, layout.venue.height = venue_name, width, height
             layout.name = layout_name
             layout.entrance_x, layout.entrance_y, layout.exit_x, layout.exit_y = ex, ey, xx, xy
-            layout.version = (layout.version or 1) + 1
+            layout.version = cur + 1
             Booth.query.filter_by(layout_id=layout.id).delete()
 
         layout.design_json = json.dumps(design, ensure_ascii=False)
