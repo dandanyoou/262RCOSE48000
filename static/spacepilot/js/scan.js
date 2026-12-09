@@ -269,11 +269,11 @@ export function mount(root) {
     const views = {
       video: () => {
         media.replaceChildren(h("video", { src: f["tracked.mp4"], controls: true, autoplay: true, muted: true, loop: true, playsinline: true, "aria-label": "동선을 얹은 영상" }));
-        legend.replaceChildren(h("span", {}, "색 선 = 손님 한 명이 지나온 길"), h("span", {}, "숫자 = 추적 번호"), s.staff_color ? h("span", {}, "흰 박스 STAFF = 직원") : null);
+        legend.replaceChildren(...[h("span", {}, "색 선 = 손님 한 명이 지나온 길"), h("span", {}, "숫자 = 추적 번호"), s.staff_color ? h("span", {}, "흰 박스 STAFF = 직원") : null].filter(Boolean));
       },
       map: () => {
         media.replaceChildren(h("img", { src: f["paths.jpg"], alt: "사람을 지운 매장 배경 위에 그린 전체 동선 지도" }));
-        legend.replaceChildren(h("span", {}, "빈 원 = 출발"), h("span", {}, "채운 원 = 도착"), h("span", {}, "배경은 사람을 지운 빈 매장"), s.staff_color ? h("span", {}, "가는 회색 선 = 직원") : null);
+        legend.replaceChildren(...[h("span", {}, "빈 원 = 출발"), h("span", {}, "채운 원 = 도착"), h("span", {}, "배경은 사람을 지운 빈 매장"), s.staff_color ? h("span", {}, "가는 회색 선 = 직원") : null].filter(Boolean));
       },
       staff: () => {
         media.replaceChildren(h("img", { class: "scan-media-sheet", src: f["staff.jpg"], alt: "직원으로 판정된 사람들 모음" }));
@@ -293,7 +293,7 @@ export function mount(root) {
         ? h("div", { class: "alert alert-warn scan-demo-banner", role: "alert" }, icon("warning", 17),
           h("div", {}, h("b", {}, "카메라가 움직인 영상으로 보여요 — 이 동선은 믿기 어려워요."), " 화면이 움직이면 화면 속 위치가 매장 바닥 위치와 맞지 않아요. 카메라를 고정하고 다시 찍어 주세요."))
         : h("div", { class: "alert alert-info scan-demo-banner", role: "note" }, icon("info", 17),
-          h("div", {}, h("b", {}, `업로드한 영상(${file?.name || track.name})에서 추적한 결과예요.`), " 위치는 영상 화면 기준이에요. 매장 도면 위에 올리려면 카메라 위치를 한 번 맞추는 작업이 더 필요해요.")),
+          h("div", {}, h("b", {}, `업로드한 영상(${file?.name || track.name})에서 추적한 결과예요.`), " 위치는 영상 화면 기준이에요. 매장 도면 위에 올리려면 오른쪽 '도면에 올려 배치 추천 받기'에서 영상과 도면의 같은 지점 4곳을 찍어 주세요.")),
       h("div", { class: "scan-result" },
         h("section", { class: "panel scan-viewer" },
           h("div", { class: "scan-viewer-head" },
