@@ -309,11 +309,14 @@ export function mount(root) {
               kv("손님 동선", `${s.paths}개`),
               kv("화면 안 손님", `평균 ${s.avg_people}명 · 최대 ${s.peak_people}명`),
               kv("동선 길이", `중앙값 ${s.median_path_seconds}초 · 최장 ${s.longest_path_seconds}초`),
-              s.staff_color ? kv(`직원 (${staffLabel} 상의)`, `${s.staff_paths}개 동선 제외`) : null,
+              s.staff_color ? kv(`직원 (${staffLabel} 상의)`, s.staff_paths ? `${s.staff_paths}개 동선 제외` : "찾지 못함") : null,
               kv("진열물로 제외", `${s.fixtures_dropped}개`),
               kv("분석한 구간", `${fmtSec(s.seconds)}${s.truncated ? " (앞부분만)" : ""}`),
             ),
             h("p", { class: "t-small scan-side-note" }, icon("info", 13), " 동선 개수는 방문자 수가 아니에요. 매대에 가려졌다 다시 나오면 새 동선으로 세요."),
+            s.staff_color && !s.staff_paths
+              ? h("p", { class: "t-small scan-side-note" }, icon("info", 13), ` ${staffLabel} 상의를 입은 사람을 찾지 못했어요. 매대에 가려 잠깐만 보인 사람은 판정에서 빠져요. 직원이 있었다면 유니폼 색을 확인하고 다시 분석해 보세요.`)
+              : null,
           ),
           h("section", { class: "section scan-side-actions" },
             h("a", { class: "btn btn-primary btn-block", href: `#/seller/insight?track=${track.id}` }, icon("route", 15), "도면에 올려 배치 추천 받기"),

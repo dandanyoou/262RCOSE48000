@@ -159,7 +159,7 @@
 .scan-viewer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 16px 18px 12px; }
 .scan-media { display: grid; place-items: center; background: #14161a; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .scan-media video, .scan-media img { display: block; max-width: 100%; max-height: clamp(320px, 62vh, 640px); }
-.scan-media .scan-media-sheet { padding: 16px; }
+.scan-media .scan-media-sheet { padding: 16px; width: min(100%, 760px); height: auto; object-fit: contain; } /* 사람 조각이 작아서(90×150) 원래 크기로는 누가 누군지 안 보인다 */
 .scan-legend { display: flex; gap: 16px; padding: 10px 18px; flex-wrap: wrap; }
 .scan-legend span { display: inline-flex; align-items: center; gap: 6px; }
 
