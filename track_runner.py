@@ -11,6 +11,7 @@ venv(prototypes/.venv312)의 파이썬을 불러 다리를 놓는다. 그 venv�
 
 import json
 import os
+import re
 import subprocess
 from collections import deque
 from pathlib import Path
@@ -32,6 +33,18 @@ def python_path():
 
 def available():
     return python_path().exists() and SCRIPT.exists()
+
+
+_ABS_PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?(?:[/\\][^\s/\\:'\"]+){2,}")
+
+
+def _public(line, video_path):
+    """실패 메시지는 사용자 화면에 그대로 나간다 — 서버 폴더 경로는 지우고 파일 이름만 남긴다."""
+    line = line.replace(str(video_path), "").rstrip(": ").strip()
+    line = _ABS_PATH.sub(lambda m: Path(m.group()).name, line)
+    if "영상을 열 수 없" in line:
+        line += " — 파일이 손상됐거나 지원하지 않는 형식(코덱)으로 저장된 영상일 수 있어요."
+    return line
 
 
 def run_tracking(video_path, out_dir, staff_color=None, on_progress=None):
@@ -60,5 +73,5 @@ def run_tracking(video_path, out_dir, staff_color=None, on_progress=None):
         elif line:
             tail.append(line)
     if proc.wait() != 0:
-        raise RuntimeError("추적 실패: " + (tail[-1] if tail else f"종료 코드 {proc.returncode}"))
+        raise RuntimeError("추적 실패: " + (_public(tail[-1], video_path) if tail else f"종료 코드 {proc.returncode}"))
     return json.loads((out_dir / "summary.json").read_text())
