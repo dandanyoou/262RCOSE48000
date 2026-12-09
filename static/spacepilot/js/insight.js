@@ -126,7 +126,16 @@ export function mount(root, params = {}) {
       h("div", { class: "ins-field" }, h("span", { class: "t-tiny" }, "올릴 배치안"),
         segmented([{ value: "A", label: "A안" }, { value: "B", label: "B안" }], slot, (v) => {
           slot = v;
-          if (track.calibration && track.calibration.slot !== v) { mode = "calibrate"; flrPts = []; }
+          if (track.calibration?.slot === v) {
+            // 저장해 둔 맞춤으로 돌아왔다 — 다시 찍지 않고 결과를 보여준다
+            flrPts = track.calibration.floor_points.map((p) => [...p]);
+            imgPts = track.calibration.image_points.map((p) => [...p]);
+            mode = "result";
+            render();
+            run();
+            return;
+          }
+          if (track.calibration) { mode = "calibrate"; flrPts = []; }
           render();
         }, { label: "배치안", size: "sm" })),
       h("div", { class: "ins-toolbar-right" },
