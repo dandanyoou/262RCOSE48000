@@ -28,6 +28,9 @@ const KIND_STYLE = {
   shelf: { fill: "#EDEAE4", stroke: "#8C857A" },
 };
 const SNAP = 0.1, ALIGN = 0.15, MIN_AISLE = 0.9;
+// 이보다 좁은 틈은 사람이 못 지나가니 통로가 아니라 "붙여 둔 것"으로 본다 — 벽에 붙인 행거에 "통로 0.0m"라고 경고하지 않게.
+// 붙여 둔 매대가 길을 막으면 아래 buildNav 검사가 "통로 막힘"으로 따로 잡는다.
+const BODY_WIDTH = 0.45;
 const DRAG_START_PX = 4; // 누른 채 이만큼(화면 px) 움직여야 끌기로 본다 — 클릭할 때 손 떨림으로 요소가 밀리지 않게
 const IMG_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const IMG_MAX = 10 * 1024 * 1024, JSON_MAX = 2 * 1024 * 1024;
@@ -382,8 +385,9 @@ export function mount(root, params = {}) {
           continue;
         }
         const g = rectGap(a, b);
-        if (g.dist > 0.02 && g.dist < MIN_AISLE && (ZONE_KINDS.has(a.kind) || ZONE_KINDS.has(b.kind))) {
-          out.push({ level: "warn", ids: [a.id, b.id], at: g.mid, short: `통로 ${g.dist.toFixed(1)}m`, text: `${a.label}–${b.label} 사이 통로가 ${g.dist.toFixed(1)}m예요. 1.2m 이상을 권장해요.` });
+        if (g.dist >= BODY_WIDTH && g.dist < MIN_AISLE && (ZONE_KINDS.has(a.kind) || ZONE_KINDS.has(b.kind))) {
+          const w = (Math.floor(g.dist * 10) / 10).toFixed(1);   // 내림 — 0.88m를 "0.9m"라 하면 기준(0.9m)을 넘은 것처럼 읽힌다
+          out.push({ level: "warn", ids: [a.id, b.id], at: g.mid, short: `통로 ${w}m`, text: `${a.label}–${b.label} 사이 통로가 ${w}m라 한 사람만 겨우 지나가요. 0.9m 이상, 붐비면 1.2m를 권장해요.` });
         }
       }
     }
