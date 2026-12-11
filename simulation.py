@@ -8,6 +8,7 @@ Question: "1층 행동 엔진을 Mesa 라이브러리로 쓸지 자체 구현할
 [estimated] — 큰 입력에서는 여전히 벤치마크 필요).
 """
 
+import heapq
 import math
 import random
 from collections import defaultdict
@@ -16,14 +17,20 @@ CELL_SIZE = 1.0  # meters
 BASE_SPEED = 1.3  # m/s, 평균 보행 속도
 DENSITY_K = 2.5  # 밀도에 따른 속도 저하 계수
 BOOTH_ZONE_MARGIN = 1.0  # 부스 경계에서 혼잡도를 셀 때 여유 거리
-REPEL_RADIUS = 1.2  # 부스(장애물)로부터 반발력이 작용하는 거리
-REPEL_STRENGTH = 2.2  # Social Force 모델의 장애물 반발 항 — 지금까지 빠져 있던 부분
+NAV_CELL = 0.5  # 길찾기 격자(m) — 부스 사이 통로(보통 0.9m 이상)가 막히지 않을 만큼 잘게
+NAV_PAD = 0.2  # 부스 경계에서 이만큼은 몸이 닿아 못 지나간다고 본다
+APPROACH = 0.8  # 부스 둘레 이 거리 안에 들면 "도착" — 부스 안이 아니라 앞에 서서 본다
+EXIT_REACH = 1.5  # 출구 점에서 이 거리 안이면 나간 것 — 문은 폭이 있다. 점 하나로 두면 그 칸에 몰려 꽉 막힌다
+MIN_CROWD_SPEED = 0.2  # m/s — 아무리 붐벼도 조금씩은 밀려 나간다 (밀도 감속만 있으면 출구 앞이 영영 멈춘다)
 QUEUE_DENSITY_THRESHOLD = 15.0  # FR-13 포기 확률이 생기는 밀도 기준치.
 # 주의: 이 값은 "실제 사람 밀도 명/㎡"가 아니라 이 모델이 셀(1m×1m) 단위로
 # 재는 밀도 스케일에 맞춘 값이다 — 입장 파도·점 좌표 양자화 때문에 모델 내
 # 밀도가 실제 인파 밀도보다 몇 배 높게 잡힌다. 실제 밀도 기준(3명/㎡)을 그대로
 # 썼다가 거의 모든 방문에서 포기하는 버그가 났었다.
 QUEUE_ABANDON_SLOPE = 0.04  # 임계치를 넘은 정도에 따른 포기 확률 증가율
+
+TRACK_EVERY_S = 2.0   # 사람별 궤적을 남기는 간격(초)
+TRACK_LIMIT = 300     # 궤적을 남기는 사람 수 상한 — 5000명을 다 남기면 응답이 수십 MB가 된다
 
 STAY_TYPE_BASE_SECONDS = {
     "관람형": 20,
@@ -36,27 +43,127 @@ def _cell_key(x, y):
     return (int(x // CELL_SIZE), int(y // CELL_SIZE))
 
 
-def _closest_point_on_rect(px, py, booth):
-    cx = min(max(px, booth.x), booth.x + booth.w)
-    cy = min(max(py, booth.y), booth.y + booth.h)
-    return cx, cy
+def _rect_dist(px, py, booth):
+    dx = max(booth.x - px, 0.0, px - (booth.x + booth.w))
+    dy = max(booth.y - py, 0.0, py - (booth.y + booth.h))
+    return math.hypot(dx, dy)
 
 
-def _build_booth_grid(booths):
-    """부스를 그리드 셀에 등록해둔다 — 에이전트가 매 스텝마다 전체 부스를
-    다 검사하지 않고 자기 셀에 걸친 부스만 보게 하는 공간 분할.
-    NFR-10(부스 50개/방문자 5천명) 규모에서 O(N*부스) 반발력 계산이
-    병목이었다 (8개 부스로도 1500명에서 35초 — 50개면 5분을 넘길 위험)."""
-    grid = defaultdict(list)
-    for b in booths:
-        x0 = int((b.x - REPEL_RADIUS) // CELL_SIZE)
-        x1 = int((b.x + b.w + REPEL_RADIUS) // CELL_SIZE)
-        y0 = int((b.y - REPEL_RADIUS) // CELL_SIZE)
-        y1 = int((b.y + b.h + REPEL_RADIUS) // CELL_SIZE)
-        for cx in range(x0, x1 + 1):
-            for cy in range(y0, y1 + 1):
-                grid[(cx, cy)].append(b)
-    return grid
+class _Nav:
+    """0.5m 격자 길찾기. 목표(부스 앞 둘레, 출구)마다 거리장을 한 번 구해 두고, 사람은 지금 칸에서
+    거리가 줄어드는 이웃 칸으로 걷는다. 목표로 곧장 걷다가 사이에 낀 부스에 밀려나기만 하던
+    예전 방식은 부스가 빽빽한 매장에서 대부분이 제자리에 갇혔다 (2026-12-11 QA)."""
+
+    def __init__(self, venue, layout, booths):
+        xs = [layout.entrance_x, layout.exit_x] + [b.x + b.w for b in booths]
+        ys = [layout.entrance_y, layout.exit_y] + [b.y + b.h for b in booths]
+        W = venue.width if venue is not None else max(xs) + 1.0
+        H = venue.height if venue is not None else max(ys) + 1.0
+        self.gw, self.gh = max(1, math.ceil(W / NAV_CELL)), max(1, math.ceil(H / NAV_CELL))
+        self.blocked = set()
+        for b in booths:
+            for cx in range(max(0, int((b.x - NAV_PAD) // NAV_CELL)), min(self.gw, int((b.x + b.w + NAV_PAD) // NAV_CELL) + 1)):
+                for cy in range(max(0, int((b.y - NAV_PAD) // NAV_CELL)), min(self.gh, int((b.y + b.h + NAV_PAD) // NAV_CELL) + 1)):
+                    px, py = self.center((cx, cy))
+                    if _rect_dist(px, py, b) < NAV_PAD:
+                        self.blocked.add((cx, cy))
+        self.fields = {}
+
+    def cell(self, x, y):
+        return (min(self.gw - 1, max(0, int(x // NAV_CELL))), min(self.gh - 1, max(0, int(y // NAV_CELL))))
+
+    def center(self, c):
+        return ((c[0] + 0.5) * NAV_CELL, (c[1] + 0.5) * NAV_CELL)
+
+    def _free(self):
+        return ((cx, cy) for cx in range(self.gw) for cy in range(self.gh) if (cx, cy) not in self.blocked)
+
+    def _neighbors(self, c):
+        x, y = c
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if not dx and not dy:
+                    continue
+                n = (x + dx, y + dy)
+                if not (0 <= n[0] < self.gw and 0 <= n[1] < self.gh) or n in self.blocked:
+                    continue
+                if dx and dy and ((x + dx, y) in self.blocked or (x, y + dy) in self.blocked):
+                    continue  # 부스 모서리를 대각선으로 파고들지 않게
+                yield n, (1.4142 if dx and dy else 1.0)
+
+    def field(self, booth):
+        """booth가 None이면 출구. 갈 수 없으면 None."""
+        key = "exit" if booth is None else booth.id
+        if key in self.fields:
+            return self.fields[key]
+        if booth is None:
+            ex = (self._exit[0], self._exit[1])
+            goals = [c for c in self._free() if math.dist(self.center(c), ex) <= EXIT_REACH]
+            if not goals:
+                goals = sorted(self._free(), key=lambda c: math.dist(self.center(c), ex))[:1]
+        else:
+            goals = [c for c in self._free() if _rect_dist(*self.center(c), booth) <= APPROACH]
+            if not goals:  # 사방이 막힌 부스 — 조금 더 떨어진 자리에서라도 본다
+                goals = [c for c in self._free() if _rect_dist(*self.center(c), booth) <= APPROACH + 1.0]
+        dist = {}
+        heap = [(0.0, g) for g in goals]
+        for g in goals:
+            dist[g] = 0.0
+        heapq.heapify(heap)
+        while heap:
+            d, c = heapq.heappop(heap)
+            if d > dist.get(c, math.inf):
+                continue
+            for n, w in self._neighbors(c):
+                nd = d + w
+                if nd < dist.get(n, math.inf):
+                    dist[n] = nd
+                    heapq.heappush(heap, (nd, n))
+        if not dist:
+            self.fields[key] = None
+            return None
+        # 칸마다 다음에 밟을 칸을 미리 정해 둔다 — 걸을 때마다 이웃을 다시 뒤지지 않게
+        nxt = {}
+        for c, d in dist.items():
+            if d > 0:
+                best = min(self._neighbors(c), key=lambda nw: dist.get(nw[0], math.inf))[0]
+                if dist.get(best, math.inf) < d:
+                    nxt[c] = best
+        self.fields[key] = (dist, nxt)
+        return self.fields[key]
+
+    def arrived(self, a, fld):
+        return fld[0].get(self.cell(a.x, a.y)) == 0.0
+
+    def move(self, a, fld, budget):
+        """거리장을 따라 budget(m)만큼 걷는다. 칸 중심을 차례로 밟는다."""
+        dist_map, nxt_map = fld
+        for _ in range(6):
+            if budget <= 1e-6:
+                return
+            c = self.cell(a.x, a.y)
+            d = dist_map.get(c, math.inf)
+            if d == 0.0:
+                return
+            if d == math.inf:  # 부스 안이나 갈 수 없는 칸(입구 지터 등) — 가장 가까운 길 칸으로 빠져나온다
+                near = [(math.dist((a.x, a.y), self.center(n)), n) for n in
+                        ((c[0] + i, c[1] + j) for i in range(-3, 4) for j in range(-3, 4)) if n in dist_map]
+                if not near:
+                    return
+                nxt = min(near)[1]
+            else:
+                nxt = nxt_map.get(c)
+                if nxt is None:
+                    return
+            tx, ty = self.center(nxt)
+            dx, dy = tx - a.x, ty - a.y
+            dist = math.hypot(dx, dy)
+            if dist < 1e-6:
+                continue
+            step = min(budget, dist)
+            a.x += dx / dist * step
+            a.y += dy / dist * step
+            budget -= step
 
 
 def _booths_in_zone(booth, x, y):
@@ -67,7 +174,7 @@ def _booths_in_zone(booth, x, y):
 
 
 class Agent:
-    __slots__ = ("x", "y", "targets", "target_idx", "dwell_left", "in_booth", "visited", "done")
+    __slots__ = ("x", "y", "targets", "target_idx", "dwell_left", "in_booth", "visited", "done", "path")
 
     def __init__(self, x, y, targets):
         self.x = x
@@ -78,6 +185,7 @@ class Agent:
         self.in_booth = None
         self.visited = set()
         self.done = False
+        self.path = None  # 궤적을 남기는 사람만 [[t, x, y], ...]
 
     def current_goal(self):
         if self.target_idx >= len(self.targets):
@@ -98,10 +206,13 @@ def _pick_route(booths, entrance, exit_pt, rng):
     return targets
 
 
-def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_seconds=1800):
+def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_seconds=1800,
+                   track_every=TRACK_EVERY_S, track_limit=TRACK_LIMIT):
     """venue/layout은 치수와 입/출구를, booths는 Booth 행 목록을 받는다.
 
-    반환값: dict(booth_stats, bottleneck_ranking, overall_congestion_score)
+    반환값: dict(booth_stats, bottleneck_ranking, overall_congestion_score, heatmap_cells, cell_size, tracks)
+    tracks는 먼저 들어온 track_limit명의 위치를 track_every초마다 남긴 것 — 실측 동선과 같은
+    기준(매대 앞을 지나간 비율 등)으로 견주는 데 쓴다. 기록은 난수를 쓰지 않아 결과를 바꾸지 않는다.
     """
     rng = random.Random(seed)
     entrance = (layout.entrance_x, layout.entrance_y)
@@ -114,7 +225,10 @@ def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_
     booth_dwell_totals = defaultdict(float)
     booth_visit_counts = defaultdict(int)
     cell_max_density = defaultdict(float)
-    booth_grid = _build_booth_grid(booths)
+    nav = _Nav(venue, layout, booths)
+    nav._exit = exit_pt
+    paths = []
+    record_steps = max(1, round(track_every / dt))
 
     t = 0.0
     steps = 0
@@ -128,7 +242,11 @@ def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_
             # 지터를 준다 (실제 입구는 폭이 있는 문/통로이지 좌표 하나가 아니다).
             jx = entrance[0] + rng.uniform(-1.0, 1.0)
             jy = entrance[1] + rng.uniform(-1.0, 1.0)
-            agents.append(Agent(jx, jy, targets))
+            agent = Agent(jx, jy, targets)
+            if len(paths) < track_limit:
+                agent.path = [[round(t, 1), round(jx, 1), round(jy, 1)]]
+                paths.append(agent.path)
+            agents.append(agent)
 
         # 그리드 밀도 계산 (O(N) per step)
         cell_counts = defaultdict(int)
@@ -156,9 +274,13 @@ def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_
                 next_agents.append(a)
                 continue
 
-            dx, dy = gx - a.x, gy - a.y
-            dist = math.hypot(dx, dy)
-            if dist < 0.3:
+            fld = nav.field(booth)
+            if fld is None:  # 갈 길이 없는 목표 — 건너뛴다
+                a.target_idx += 1
+                if a.current_goal() is not None:
+                    next_agents.append(a)
+                continue
+            if nav.arrived(a, fld):
                 if booth is not None and booth.id not in a.visited:
                     # FR-13: 대기열이 길면 우회/포기. 부스 바로 앞 밀집도가
                     # 기준을 넘으면 일정 확률로 포기하고 다음 목표로 넘어간다.
@@ -183,39 +305,21 @@ def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_
                 continue
 
             density_here = cell_counts[_cell_key(a.x, a.y)] / cell_area
-            speed = BASE_SPEED / (1.0 + DENSITY_K * density_here)
-
-            # 장애물(부스) 반발력 — 지금 향하는 부스가 아닌 다른 부스는 뚫고
-            # 지나갈 수 없는 물리적 장애물이다. Social Force 모델의 핵심 항인데
-            # 지금까지는 밀집도 기반 속도저하만 있고 이게 빠져 있었다.
-            desired_x, desired_y = dx / dist, dy / dist
-            rep_x, rep_y = 0.0, 0.0
-            for ob in booth_grid.get(_cell_key(a.x, a.y), ()):
-                if booth is not None and ob.id == booth.id:
-                    continue
-                ox, oy = _closest_point_on_rect(a.x, a.y, ob)
-                odx, ody = a.x - ox, a.y - oy
-                odist = math.hypot(odx, ody)
-                if 1e-6 < odist < REPEL_RADIUS:
-                    force = REPEL_STRENGTH * (REPEL_RADIUS - odist) / REPEL_RADIUS
-                    rep_x += odx / odist * force
-                    rep_y += ody / odist * force
-
-            move_x, move_y = desired_x + rep_x, desired_y + rep_y
-            norm = math.hypot(move_x, move_y)
-            if norm > 1e-6:
-                move_x, move_y = move_x / norm, move_y / norm
-            else:
-                move_x, move_y = desired_x, desired_y
-
-            step = min(speed * dt, dist)
-            a.x += move_x * step
-            a.y += move_y * step
+            speed = max(MIN_CROWD_SPEED, BASE_SPEED / (1.0 + DENSITY_K * density_here))
+            nav.move(a, fld, speed * dt)
             next_agents.append(a)
 
+        alive = {id(a) for a in next_agents}
+        gone = [a for a in agents if a.path is not None and id(a) not in alive]
         agents = next_agents
         t += dt
         steps += 1
+        for a in gone:   # 나가는 순간도 남긴다 (출구까지 이어지게)
+            a.path.append([round(t, 1), round(a.x, 1), round(a.y, 1)])
+        if steps % record_steps == 0:
+            for a in agents:
+                if a.path is not None:
+                    a.path.append([round(t, 1), round(a.x, 1), round(a.y, 1)])
 
     # 부스별 통계
     booth_stats = {}
@@ -263,4 +367,5 @@ def run_simulation(venue, layout, booths, visitor_count, seed=None, dt=1.0, max_
         "overall_congestion_score": overall_congestion_score,
         "heatmap_cells": heatmap_cells,
         "cell_size": CELL_SIZE,
+        "tracks": {"every_s": float(track_every), "agents": paths},
     }

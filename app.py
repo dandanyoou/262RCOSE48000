@@ -170,6 +170,14 @@ def create_app(database_uri=None, instance_path=None):
             payload["cell_size"] = simrun.result.cell_size
         return jsonify(payload)
 
+    @app.route("/simruns/<int:simrun_id>/tracks.json")
+    def simrun_tracks_json(simrun_id):
+        """사람별 궤적 — 상태 응답에 넣으면 커서 따로 준다."""
+        simrun = SimRun.query.get_or_404(simrun_id)
+        if not simrun.result or not simrun.result.tracks_json:
+            return jsonify({"error": "이 시뮬레이션에는 사람별 궤적이 없습니다."}), 404
+        return app.response_class(simrun.result.tracks_json, mimetype="application/json")
+
     @app.route("/compare")
     def compare():
         a_id = request.args.get("a", type=int)
@@ -473,34 +481,62 @@ def create_app(database_uri=None, instance_path=None):
         db.session.commit()
         return jsonify(_track_payload(t))
 
+    def _track_on_floor(t, products=()):
+        """맞춘 동선을 배치안 위에서 분석한다. 반환: (결과 dict, 배치안 Layout) 또는 (오류 응답, None)."""
+        if t.status != "done":
+            return (jsonify({"error": "아직 분석이 끝나지 않은 영상입니다."}), 409), None
+        if not t.calibration_json:
+            return (jsonify({"error": "먼저 영상과 도면을 맞춰 주세요."}), 409), None
+        cal = json.loads(t.calibration_json)
+        layout = _slot_layout(cal["slot"])
+        if layout is None or not layout.design_json:
+            return (jsonify({"error": f"{cal['slot']}안 배치가 저장돼 있지 않습니다."}), 404), None
+        tracks_path = os.path.join(track_out_dir, str(t.id), "tracks.json")
+        if not os.path.exists(tracks_path):
+            return (jsonify({"error": "동선 좌표 파일이 없습니다. 영상을 다시 분석해 주세요."}), 404), None
+        with open(tracks_path) as f:
+            tracks = json.load(f)
+        summary = json.loads(t.summary_json) if t.summary_json else {}
+        try:
+            result = floor_insight.analyze(tracks, json.loads(layout.design_json), cal["image_points"], cal["floor_points"],
+                                           products[:60], camera_moved=bool(summary.get("camera_moved")))
+        except floor_insight.CalibrationError as e:
+            return (jsonify({"error": str(e)}), 400), None
+        result.update(slot=cal["slot"], layout_version=layout.version, track_id=t.id)
+        return result, layout
+
     @app.route("/api/tracks/<int:track_id>/insight", methods=["POST"])
     def api_track_insight(track_id):
         """맞춘 동선을 배치안 위에서 분석해 매대·상품 자리를 추천한다. 본문의 products는
         [{name, role}] — 저장하지 않고 이번 계산에만 쓴다."""
         t = TrackSession.query.get_or_404(track_id)
-        if t.status != "done":
-            return jsonify({"error": "아직 분석이 끝나지 않은 영상입니다."}), 409
-        if not t.calibration_json:
-            return jsonify({"error": "먼저 영상과 도면을 맞춰 주세요."}), 409
-        cal = json.loads(t.calibration_json)
         body = request.get_json(silent=True) or {}
-        layout = _slot_layout(cal["slot"])
-        if layout is None or not layout.design_json:
-            return jsonify({"error": f"{cal['slot']}안 배치가 저장돼 있지 않습니다."}), 404
-        tracks_path = os.path.join(track_out_dir, str(t.id), "tracks.json")
-        if not os.path.exists(tracks_path):
-            return jsonify({"error": "동선 좌표 파일이 없습니다. 영상을 다시 분석해 주세요."}), 404
-        with open(tracks_path) as f:
-            tracks = json.load(f)
-        summary = json.loads(t.summary_json) if t.summary_json else {}
         products = body.get("products") if isinstance(body.get("products"), list) else []
-        try:
-            result = floor_insight.analyze(tracks, json.loads(layout.design_json), cal["image_points"], cal["floor_points"],
-                                           products[:60], camera_moved=bool(summary.get("camera_moved")))
-        except floor_insight.CalibrationError as e:
-            return jsonify({"error": str(e)}), 400
-        result.update(slot=cal["slot"], layout_version=layout.version, track_id=t.id)
-        return jsonify(result)
+        result, layout = _track_on_floor(t, products)
+        return jsonify(result) if layout is not None else result
+
+    @app.route("/api/tracks/<int:track_id>/compare", methods=["POST"])
+    def api_track_compare(track_id):
+        """실측(이 영상 동선)과 예측(같은 배치안으로 돌린 서버 시뮬레이션)을 매대마다 견준다.
+        본문: {"simrun_id"} — 그 배치안을 지금 모양 그대로 돌린 시뮬레이션이어야 한다."""
+        t = TrackSession.query.get_or_404(track_id)
+        body = request.get_json(silent=True) or {}
+        simrun = db.session.get(SimRun, body.get("simrun_id")) if isinstance(body.get("simrun_id"), int) else None
+        if simrun is None:
+            return jsonify({"error": "견줄 시뮬레이션이 없습니다."}), 404
+        result, layout = _track_on_floor(t)
+        if layout is None:
+            return result
+        if simrun.layout_id != layout.id:
+            return jsonify({"error": f"이 시뮬레이션은 {result['slot']}안 배치로 돌린 것이 아닙니다."}), 409
+        if simrun.status != "done" or not simrun.result or not simrun.result.tracks_json:
+            return jsonify({"error": "시뮬레이션이 아직 끝나지 않았거나 사람별 궤적이 없습니다."}), 409
+        agents = json.loads(simrun.result.tracks_json)["agents"]
+        cmp = floor_insight.compare_reach(json.loads(layout.design_json), result["elements"], agents)
+        cmp.update(slot=result["slot"], layout_version=layout.version, track_id=t.id, simrun_id=simrun.id,
+                   visitor_count=simrun.visitor_count, tracks_used=result["tracks_used"], near_m=floor_insight.NEAR,
+                   warnings=result["warnings"])
+        return jsonify(cmp)
 
     @app.route("/api/tracks/<int:track_id>/files/<name>")
     def api_track_file(track_id, name):
@@ -521,7 +557,8 @@ def _add_missing_columns():
     from sqlalchemy import inspect, text
 
     wanted = {"layout": {"slot": "VARCHAR(10)", "design_json": "TEXT", "updated_at": "TIMESTAMP"},
-              "track_session": {"calibration_json": "TEXT"}}
+              "track_session": {"calibration_json": "TEXT"},
+              "sim_result": {"tracks_json": "TEXT"}}
     insp = inspect(db.engine)
     with db.engine.begin() as conn:
         for table, cols in wanted.items():
@@ -571,6 +608,7 @@ def _execute_simrun(app_obj, simrun_id):
                     overall_congestion_score=result["overall_congestion_score"],
                     heatmap_cells_json=json.dumps(result["heatmap_cells"], ensure_ascii=False),
                     cell_size=result["cell_size"],
+                    tracks_json=json.dumps(result["tracks"]),
                 )
             )
             simrun.status = "done"

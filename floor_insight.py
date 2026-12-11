@@ -269,3 +269,77 @@ def _hotspots(visits, elements, cols, rows, W, D):
     return [{"x": round(x, 2), "y": round(y, 2), "visits": v,
              "reason": f"매대가 없는데 손님 {v}명이 지나간 자리예요. 둘레가 {HOTSPOT_CLEAR}m 넘게 비어 있어 매대를 하나 더 둬도 통로가 남아요."}
             for v, x, y in picked]
+
+
+# ── 실측 vs 예측 ─────────────────────────────────────────────────────────
+# 서버 시뮬레이션이 남긴 사람별 궤적(예측)에 동선 스캔과 똑같은 잣대(매대 둘레 NEAR m 안을
+# 지나간 사람 비율)를 대어 매대마다 견준다. 실측 동선은 영상 속 짧은 조각이라 절대 비율이
+# 낮게 나오므로, 차이는 "매대들 사이의 몫"(합이 1이 되게 나눈 값)과 순위로 본다.
+COMPARE_STEP = 0.25   # 2초 간격 궤적 점 사이를 이만큼(m) 간격으로 메워서 잰다 — 안 메우면 매대를 건너뛴다
+
+
+def _dense(path, step=COMPARE_STEP):
+    pts = np.asarray([[p[1], p[2]] for p in path], float)
+    if len(pts) < 2:
+        return pts
+    out = [pts[:1]]
+    for a, b in zip(pts[:-1], pts[1:]):
+        n = max(1, int(math.ceil(np.linalg.norm(b - a) / step)))
+        out.append(a + (b - a) * (np.arange(1, n + 1)[:, None] / n))
+    return np.vstack(out)
+
+
+def _ranks(values):
+    """큰 값이 1등. 같은 값은 평균 순위(스피어만용)와 공동 순위(화면용)를 같이 낸다."""
+    order = sorted(range(len(values)), key=lambda i: -values[i])
+    avg, top = [0.0] * len(values), [0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            avg[order[k]] = (i + j) / 2 + 1
+            top[order[k]] = i + 1
+        i = j + 1
+    return avg, top
+
+
+def compare_reach(design, real_elements, sim_paths, near=NEAR):
+    """design: 편집기 배치안, real_elements: analyze()의 elements(id·share), sim_paths: [[t, x, y], ...] 목록.
+    반환: {"rows": 차이가 큰 순서, "spearman": 순위 상관(-1~1, 못 재면 None), "top_hit": {"k", "hit"}, "sim_paths"}"""
+    shown = [e for e in design.get("elements", []) if e.get("kind") in DISPLAY_KINDS]
+    actual = {e["id"]: float(e.get("share", 0.0)) for e in real_elements}
+    dense = [_dense(p) for p in sim_paths if len(p) >= 2]
+    n = len(dense)
+    rows = []
+    for e in shown:
+        hit = sum(1 for q in dense if near_mask(q, e, near).any())
+        rows.append({"id": e["id"], "label": e.get("label", ""), "kind": e["kind"],
+                     "actual": round(actual.get(e["id"], 0.0), 3), "predicted": round(hit / n, 3) if n else 0.0})
+    if not rows:
+        return {"rows": [], "spearman": None, "top_hit": {"k": 0, "hit": 0}, "sim_paths": n}
+
+    for key in ("actual", "predicted"):
+        total = sum(r[key] for r in rows)
+        for r in rows:
+            r[f"{key}_norm"] = round(r[key] / total, 3) if total else 0.0
+        avg, top = _ranks([r[key] for r in rows])
+        for r, a, t in zip(rows, avg, top):
+            r[f"_{key}_avg"], r[f"{key}_rank"] = a, t
+    for r in rows:
+        r["gap"] = round(r["predicted_norm"] - r["actual_norm"], 3)
+
+    spearman = None
+    if len(rows) >= 2:
+        xa = np.array([r["_actual_avg"] for r in rows])
+        xp = np.array([r["_predicted_avg"] for r in rows])
+        if xa.std() > 0 and xp.std() > 0:
+            spearman = round(float(np.corrcoef(xa, xp)[0, 1]), 2)
+    k = min(3, len(rows))
+    top_a = {r["id"] for r in sorted(rows, key=lambda r: r["_actual_avg"])[:k]}
+    top_p = {r["id"] for r in sorted(rows, key=lambda r: r["_predicted_avg"])[:k]}
+    for r in rows:
+        del r["_actual_avg"], r["_predicted_avg"]
+    rows.sort(key=lambda r: -abs(r["gap"]))
+    return {"rows": rows, "spearman": spearman, "top_hit": {"k": k, "hit": len(top_a & top_p)}, "sim_paths": n}

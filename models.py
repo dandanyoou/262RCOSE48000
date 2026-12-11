@@ -120,6 +120,8 @@ class SimResult(db.Model):
     # [{"x":.., "y":.., "density":..}, ...] — 캔버스 히트맵 렌더링용 원본 셀
     heatmap_cells_json = db.Column(db.Text, nullable=False, default="[]")
     cell_size = db.Column(db.Float, nullable=False, default=1.0)
+    # 사람별 궤적 {"every_s", "agents": [[[t, x, y], ...], ...]} — 실측 동선과 견주는 데 쓴다
+    tracks_json = db.Column(db.Text, nullable=True)
 
 
 # FieldLog / Accuracy / SegmentWeight: schema only for PoC round 1 (D1) —

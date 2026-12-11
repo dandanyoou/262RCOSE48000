@@ -250,3 +250,22 @@
   .ins-products li { grid-template-columns: 1fr; }
 }
 
+
+/* 실측 vs 예측 */
+.ins-cmp-panel .section-head { align-items: flex-start; }
+.ins-cmp-start { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0; }
+.ins-cmp { display: grid; gap: 14px; }
+.ins-cmp-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.ins-cmp-kpis > div { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-sunk); }
+.ins-cmp-kpis dt { color: var(--muted); }
+.ins-cmp-kpis dd { margin: 2px 0 0; }
+.ins-cmp-kpis dd.num { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
+.ins-cmp-rows { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 20px; }
+.ins-cmp-rows li { display: grid; gap: 4px; }
+.ins-cmp-name { display: flex; justify-content: space-between; gap: 8px; }
+.ins-cmp-gap { color: var(--muted); }
+.ins-cmp-gap.is-big { color: var(--warn); font-weight: 600; }
+.ins-cmp-bar { grid-template-columns: 40px 1fr 38px; }
+.ins-cmp-bar.is-actual .ins-bar-track > span { background: var(--ink-2); }
+.ins-cmp-bar.is-predicted .ins-bar-track > span { background: var(--accent); }
+@media (max-width: 760px) { .ins-cmp-kpis { grid-template-columns: 1fr; } }

@@ -2,9 +2,11 @@
 // ① 맞추기: 영상 바닥과 도면에서 같은 지점 4곳씩 찍는다 (PUT /api/tracks/<id>/calibration).
 // ② 결과: 서버가 동선을 도면 좌표로 옮겨 바닥 칸·매대별로 잰 값(POST /api/tracks/<id>/insight)을
 //    도면 위 히트맵과 매대별 추천으로 보여준다. 상품 목록은 이 브라우저에만 저장하고 계산 때 보낸다.
+// ③ 실측 vs 예측: 같은 배치안으로 서버 시뮬레이션을 돌려 사람별 궤적을 받고, 매대 앞을 지나간
+//    비율을 같은 잣대로 견준다 (POST /api/tracks/<id>/compare).
 
 import { h, icon, badge, toast, segmented, storage } from "./ui.js";
-import { store } from "./store.js";
+import { store, runServerSim } from "./store.js";
 import { api } from "./api.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -70,6 +72,8 @@ export function mount(root, params = {}) {
   let products = storage.get("insightProducts", []);
   let imgPts = [], flrPts = [];
   let runToken = 0, runTimer = null;
+  let cmp = null;            // 실측 vs 예측: null | { loading } | { error } | 서버 결과
+  let cmpToken = 0;
 
   const body = h("div", { class: "ins-body" });
   root.append(h("div", { class: "ins" },
@@ -101,6 +105,7 @@ export function mount(root, params = {}) {
   function pick(t) {
     track = t;
     result = null;
+    cmp = null;
     if (t.calibration) slot = t.calibration.slot;
     imgPts = t.calibration ? t.calibration.image_points.map((p) => [...p]) : [];
     flrPts = t.calibration ? t.calibration.floor_points.map((p) => [...p]) : [];
@@ -126,6 +131,7 @@ export function mount(root, params = {}) {
       h("div", { class: "ins-field" }, h("span", { class: "t-tiny" }, "올릴 배치안"),
         segmented([{ value: "A", label: "A안" }, { value: "B", label: "B안" }], slot, (v) => {
           slot = v;
+          cmp = null;
           if (track.calibration?.slot === v) {
             // 저장해 둔 맞춤으로 돌아왔다 — 다시 찍지 않고 결과를 보여준다
             flrPts = track.calibration.floor_points.map((p) => [...p]);
@@ -281,7 +287,68 @@ export function mount(root, params = {}) {
           h("p", { class: "t-tiny ins-note" }, "영상에서 잰 동선만으로 정한 규칙 기반 추천이에요. 매출·구매 데이터는 아직 쓰지 않아요."),
         ),
       ),
+      comparePanel(),
     );
+  }
+
+  // ── ③ 실측 vs 예측 ──
+  async function runCompare() {
+    const my = ++cmpToken;
+    cmp = { loading: true };
+    render();
+    try {
+      const run = await runServerSim(slot);   // 지금 배치를 먼저 저장하고 같은 모양으로 돌린다
+      if (!run || run.status !== "done") throw new Error(run?.error || "시뮬레이션을 돌리지 못했어요.");
+      const r = await api.json(`/api/tracks/${track.id}/compare`, { method: "POST", body: JSON.stringify({ simrun_id: run.simrunId }) });
+      if (!alive || my !== cmpToken) return;
+      cmp = r;
+    } catch (e) {
+      if (!alive || my !== cmpToken) return;
+      cmp = { error: e.message };
+    }
+    if (mode === "result") render();
+  }
+
+  function comparePanel() {
+    const head = h("div", { class: "section-head" },
+      h("div", {}, h("h2", { class: "t-h2" }, "실측과 예측 비교"),
+        h("p", { class: "t-small" }, `같은 ${slot}안으로 돌린 방문자 시뮬레이션이 이 영상의 실제 동선과 얼마나 맞는지 매대마다 견줘요.`)),
+      cmp && !cmp.loading ? h("button", { class: "btn btn-ghost btn-sm", onclick: runCompare }, icon("restart", 14), "다시 견주기") : null,
+    );
+    let inner;
+    if (!cmp) {
+      inner = h("div", { class: "ins-cmp-start" },
+        h("p", { class: "t-small" }, `방문자 ${store.seller.settings.visitors}명으로 서버 시뮬레이션을 돌려 사람별 궤적을 받고, 매대 앞 ${result.params.near_m}m 안을 지나간 비율을 영상 동선과 같은 잣대로 재요.`),
+        h("button", { class: "btn btn-primary btn-sm", onclick: runCompare }, icon("play", 14), "시뮬레이션 돌려서 견주기"));
+    } else if (cmp.loading) {
+      inner = h("p", { class: "t-small ins-cmp-start" }, h("span", { class: "spinner" }), "시뮬레이션을 돌리고 궤적을 견주고 있어요…");
+    } else if (cmp.error) {
+      inner = h("div", { class: "alert alert-warn", role: "alert" }, icon("warning", 16), h("p", {}, cmp.error));
+    } else if (!cmp.rows.length) {
+      inner = h("p", { class: "t-small" }, "도면에 매대가 없어 견줄 수 없어요.");
+    } else {
+      const rho = cmp.spearman;
+      const verdict = rho == null ? "매대가 두 개 넘고 값이 서로 달라야 순서를 견줄 수 있어요"
+        : rho >= 0.7 ? "많이 지나가는 매대 순서가 잘 맞아요"
+        : rho >= 0.3 ? "순서가 대체로 비슷하지만 어긋나는 매대가 있어요"
+        : "순서가 많이 달라요 — 시뮬레이션 가정을 고쳐야 해요";
+      const max = Math.max(...cmp.rows.flatMap((r) => [r.actual_norm, r.predicted_norm]), 0.01);
+      const gapText = (g) => Math.abs(g) < 0.02 ? "비슷" : `예측이 ${Math.round(Math.abs(g) * 100)}%p ${g > 0 ? "많음" : "적음"}`;
+      const pair = (label, v, cls) => h("div", { class: `ins-bar ins-cmp-bar ${cls}` }, h("span", { class: "t-tiny" }, label),
+        h("span", { class: "ins-bar-track" }, h("span", { style: { width: pct(v / max) } })), h("span", { class: "num t-tiny" }, pct(v)));
+      inner = h("div", { class: "ins-cmp" },
+        h("dl", { class: "ins-cmp-kpis" },
+          h("div", {}, h("dt", { class: "t-tiny" }, "순위 상관 (스피어만)"), h("dd", { class: "num" }, rho == null ? "—" : rho.toFixed(2)), h("dd", { class: "t-tiny" }, verdict)),
+          h("div", {}, h("dt", { class: "t-tiny" }, `가장 많이 지나간 ${cmp.top_hit.k}곳`), h("dd", { class: "num" }, `${cmp.top_hit.hit} / ${cmp.top_hit.k}`), h("dd", { class: "t-tiny" }, "실측과 예측에서 겹친 매대 수")),
+          h("div", {}, h("dt", { class: "t-tiny" }, "견준 동선"), h("dd", { class: "num" }, `${cmp.tracks_used} : ${cmp.sim_paths}`), h("dd", { class: "t-tiny" }, `영상 동선 : 시뮬레이션 궤적 (방문자 ${cmp.visitor_count}명 중)`)),
+        ),
+        h("ul", { class: "ins-cmp-rows" }, ...cmp.rows.slice(0, 8).map((r) => h("li", {},
+          h("div", { class: "ins-cmp-name" }, h("b", {}, r.label), h("span", { class: `t-tiny ins-cmp-gap${Math.abs(r.gap) >= 0.1 ? " is-big" : ""}` }, gapText(r.gap))),
+          pair("실측", r.actual_norm, "is-actual"), pair("예측", r.predicted_norm, "is-predicted")))),
+        h("p", { class: "t-tiny ins-note" }, `막대는 매대들 사이의 몫(합 100%)이에요. 영상 동선은 매대에 가려 끊긴 짧은 조각이라 절대 비율이 낮게 나오기 때문에, 비율 대신 몫과 순서로 견줘요. 차이가 큰 매대는 시뮬레이션의 관심도·머무는 시간 가정을 고칠 곳이에요.${cmp.rows.length > 8 ? ` 차이가 큰 8곳만 보여요 (전체 ${cmp.rows.length}곳).` : ""}`),
+      );
+    }
+    return h("section", { class: "panel ins-section ins-cmp-panel" }, head, inner);
   }
 
   function productsPanel() {
