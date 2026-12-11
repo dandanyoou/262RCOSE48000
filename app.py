@@ -7,6 +7,7 @@ from pathlib import Path
 
 import sqlalchemy as sa
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
+from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
 import floor_insight
@@ -56,7 +57,14 @@ def create_app(database_uri=None, instance_path=None):
         db_url = db_url.replace("postgres://", "postgresql://", 1)
     app.config["SQLALCHEMY_DATABASE_URI"] = db_url
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+    # 공개 서버에서 누구나 영상을 올릴 수 있으니 크기를 막는다. 화면(scan.js)은 500MB까지 받는다 — 폼 여유분을 더한다.
+    max_mb = int(os.environ.get("RODO_MAX_UPLOAD_MB", "520"))
+    app.config["MAX_CONTENT_LENGTH"] = max_mb * 1024 * 1024
     db.init_app(app)
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def too_large(_e):
+        return jsonify({"error": f"파일이 너무 커요. {max_mb - 20}MB 이하로 올려 주세요."}), 413
 
     with app.app_context():
         db.create_all()
@@ -658,6 +666,9 @@ def _execute_scan(app_obj, scan_id, scan_video_dir):
             db.session.commit()
 
 
+TRACK_SLOTS = threading.BoundedSemaphore(int(os.environ.get("RODO_TRACK_CONCURRENCY", "1")))
+
+
 def _execute_track(app_obj, track_id, video_dir, out_root):
     """백그라운드 스레드에서 영상 -> 사람 추적 실행. 2분짜리 영상에 몇 분씩 걸려서
     HTTP 요청과 묶지 않고, 진행 단계와 비율을 DB에 남겨 화면이 폴링하게 한다."""
@@ -672,8 +683,13 @@ def _execute_track(app_obj, track_id, video_dir, out_root):
                 t.stage, t.progress = stage, frac
                 db.session.commit()
 
+        # 추적은 CPU를 다 쓴다 — 동시에 여러 개 돌리면 모두 느려지고 메모리가 터진다. 차례를 기다리게 한다.
+        if not TRACK_SLOTS.acquire(blocking=False):
+            t.stage = "queued"
+            db.session.commit()
+            TRACK_SLOTS.acquire()
         try:
-            t.status = "running"
+            t.status, t.stage = "running", None
             db.session.commit()
             summary = track_runner.run_tracking(Path(video_dir) / t.video_filename, Path(out_root) / str(t.id),
                                                 t.staff_color, on_progress)
@@ -682,11 +698,14 @@ def _execute_track(app_obj, track_id, video_dir, out_root):
         except Exception as e:  # noqa: BLE001 — surface to UI, never crash silently
             t.status = "failed"
             t.error = str(e)
+        finally:
+            TRACK_SLOTS.release()
         t.finished_at = now()
         db.session.commit()
 
 
-app = create_app()
+# RODO_DATA_DIR: 배포 때 DB(SQLite)·올린 영상·추적 결과를 둘 영구 디스크. 없으면 ./instance
+app = create_app(instance_path=os.environ.get("RODO_DATA_DIR") or None)
 
 if __name__ == "__main__":
     # 로컬 개발용 진입점. 배포는 gunicorn(Procfile)이 app:app을 직접 들고 간다 —

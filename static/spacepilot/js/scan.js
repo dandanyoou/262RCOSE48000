@@ -209,6 +209,7 @@ export function mount(root) {
     let current = -1, frac = 0, failedAt = -1;
     const list = h("ol", { class: "scan-stages" });
     const failBox = h("div");
+    const queueNote = h("p", { class: "t-small", role: "status" });
     const cancelBtn = h("button", { class: "btn btn-ghost btn-sm", onclick: () => { pollSignal.cancelled = true; toast("화면을 닫았어요. 서버에서는 분석이 계속돼요."); go("select"); } }, "기다리지 않기");
     const draw = () => list.replaceChildren(...STAGES.map((s, i) => {
       const st = i === failedAt ? "fail" : i < current ? "done" : i === current ? "running" : "pending";
@@ -223,7 +224,7 @@ export function mount(root) {
     draw();
     body.append(h("section", { class: "panel scan-panel", "aria-live": "polite" },
       h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "영상 속 사람을 따라가고 있어요"), h("span", { class: "t-small" }, `분석 #${trackId} · 영상 길이의 몇 배 시간이 걸려요`)),
-      list, failBox,
+      queueNote, list, failBox,
       h("div", { class: "scan-actions" }, cancelBtn),
     ));
     const showFail = (title, msg) => {
@@ -244,6 +245,7 @@ export function mount(root) {
     pollSignal.cancelled = false;
     const onTick = (b) => {
       if (!alive || step !== "analyze") return;
+      queueNote.textContent = b.stage === "queued" ? "다른 영상을 분석하고 있어요. 그 분석이 끝나면 바로 시작해요." : "";
       const i = STAGES.findIndex((s) => s.key === b.stage);
       if (i >= 0) { current = i; frac = b.progress || 0; }
       else if (b.status === "running" && current < 0) current = 0;   // 모델을 불러오는 동안
