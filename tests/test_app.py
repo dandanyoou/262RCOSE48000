@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import types
 
 import pytest
 
@@ -84,16 +85,38 @@ def test_layout_page_lists_uploaded_booth(client):
     assert "부스1".encode("utf-8") in resp.data
 
 
-def test_simrun_creation_returns_pending_status_before_background_thread_finishes(client):
+def test_simrun_creation_returns_pending_status_before_background_thread_finishes(client, monkeypatch):
+    # 진짜 스레드를 바로 띄우면 요청 스레드와 백그라운드 스레드가 in-memory
+    # SQLite의 연결 하나(Flask-SQLAlchemy가 :memory:에 StaticPool +
+    # check_same_thread=False를 쓴다)를 동시에 써서, 약 15번에 1번꼴로 상태
+    # 조회가 InterfaceError/IndexError로 깨졌다. 그래서 스레드 시작을 가로채
+    # "응답 시점에는 아직 백그라운드 작업이 안 끝났다"는 상황을 결정적으로
+    # 만든 뒤, 같은 작업을 이 스레드에서 직접 돌려 끝까지 가는지도 확인한다.
+    started = []
+
+    class DeferredThread:
+        def __init__(self, target, args=(), kwargs=None, daemon=None):
+            self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+        def start(self):
+            started.append(self)
+
+    # app 모듈이 보는 threading만 바꾼다 — 전역 threading.Thread는 그대로 둔다.
+    monkeypatch.setattr(app_module, "threading", types.SimpleNamespace(Thread=DeferredThread))
+
     _upload(client)
     resp = client.post("/layouts/1/simruns", data={"visitor_count": "50"})
     assert resp.status_code == 302
     assert "/simruns/1" in resp.headers["Location"]
-    # 백그라운드 스레드가 끝나길 기다리지 않고 바로 상태를 본다 — pending 또는
-    # 이미 매우 빠르게 끝났을 수도 있으니 유효한 상태값인지만 확인한다.
-    status_resp = client.get("/simruns/1.json")
-    payload = status_resp.get_json()
-    assert payload["status"] in {"pending", "running", "done"}
+    assert len(started) == 1  # 요청은 작업을 넘기기만 하고 기다리지 않는다
+
+    payload = client.get("/simruns/1.json").get_json()
+    assert payload["status"] == "pending"
+
+    job = started[0]
+    job.target(*job.args, **job.kwargs)
+    payload = client.get("/simruns/1.json").get_json()
+    assert payload["status"] == "done"
 
 
 def test_simrun_visitor_count_is_clamped(client):
