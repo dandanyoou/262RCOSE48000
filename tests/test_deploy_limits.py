@@ -6,7 +6,9 @@ import app as app_module
 
 
 def _client(tmp_path):
-    a = app_module.create_app(database_uri="sqlite:///:memory:", instance_path=str(tmp_path))
+    # 파일 DB — sqlite:///:memory:는 연결 하나를 모든 스레드가 같이 써서, 백그라운드 작업과
+    # 상태 조회가 겹치면 가끔 깨진다 (실제 서버도 파일 DB라 스레드마다 연결이 따로다).
+    a = app_module.create_app(database_uri=f"sqlite:///{tmp_path / 'test.db'}", instance_path=str(tmp_path))
     a.config["TESTING"] = True
     return a, a.test_client()
 
