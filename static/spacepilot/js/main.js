@@ -3,6 +3,7 @@
 
 import { $, $$, h, icon, storage } from "./ui.js";
 import { hydrate, on, store } from "./store.js";
+import { initTour } from "./tour.js";
 
 const ROUTES = {
   seller: { load: () => import("./seller.js"), label: "대시보드", mode: "seller" },
@@ -91,4 +92,4 @@ on((topic) => topic === "sync" && renderSync());
 renderSync();
 
 window.addEventListener("hashchange", route);
-hydrate().catch((e) => console.error(e)).finally(route);
+hydrate().catch((e) => console.error(e)).finally(() => { route(); initTour($("#tour-btn")); });

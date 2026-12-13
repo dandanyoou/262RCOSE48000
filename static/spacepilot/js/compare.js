@@ -75,7 +75,7 @@ export function recommend(ra, rb) {
   return { pick, other, gains: gains.slice(0, 4), costs: costs.slice(0, 2) };
 }
 
-export function mount(root) {
+export function mount(root, params = {}) {
   const S = store.seller;
   let alive = true;
   let syncCams = true;
@@ -440,7 +440,7 @@ export function mount(root) {
   for (const id of IDS) if (resultStatus(id) !== "none") attach(id, S.results[id]);
   refreshStale();
   setTime(0);
-  runMissing(false);
+  runMissing(params.rerun === "1"); // 시연 모드는 설정을 바꾼 뒤 ?rerun=1로 열어 지난 결과를 새로 계산한다
   if (reducedMotion()) syncChip.title = "모션 감소 설정: 카메라 이동은 즉시 적용돼요";
 
   return () => {

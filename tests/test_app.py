@@ -372,3 +372,14 @@ def test_api_save_concurrent_windows_only_one_wins(tmp_path, monkeypatch):
     assert sorted(codes) == [200, 409]
     with test_app.test_client() as c:
         assert c.get("/api/layouts").get_json()["layouts"]["A"]["version"] == v1 + 1
+
+
+def test_demo_layouts_serve_only_known_samples(client):
+    a = client.get("/api/demo/layouts/video-a")
+    b = client.get("/api/demo/layouts/video-b")
+    assert a.status_code == 200 and b.status_code == 200
+    assert a.get_json()["name"].startswith("A안")
+    assert b.get_json()["name"].startswith("B안")
+    assert len(b.get_json()["elements"]) == 28
+    assert client.get("/api/demo/layouts/..%2Fapp.py").status_code == 404
+    assert client.get("/api/demo/layouts/mall_video_store.design.json").status_code == 404

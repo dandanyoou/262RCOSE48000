@@ -75,6 +75,16 @@ def create_app(database_uri=None, instance_path=None):
         """SpacePilot 디자인이 메인 화면. 예전 서버 렌더링 화면은 /venues 아래에 남겨 둔다."""
         return redirect(url_for("static", filename="spacepilot/index.html"))
 
+    # 시연 모드가 슬롯에 넣는 예시 배치안. 파일 이름을 그대로 받지 않고 정해 둔 것만 내준다.
+    demo_layouts = {"video-a": "mall_video_store.design.json", "video-b": "mall_video_store_B.design.json"}
+
+    @app.route("/api/demo/layouts/<key>")
+    def api_demo_layout(key):
+        name = demo_layouts.get(key)
+        if name is None:
+            return jsonify({"error": "없는 예시 배치안입니다."}), 404
+        return send_from_directory(Path(__file__).parent / "sample_layouts", name, mimetype="application/json")
+
     @app.route("/venues")
     def index():
         venues = Venue.query.order_by(Venue.created_at.desc()).all()

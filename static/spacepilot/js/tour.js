@@ -1,0 +1,296 @@
+// 시연 모드 — 발표 순서대로 화면을 넘기며 "화면에서 할 일"과 "말할 내용"을 띄운다.
+// 상단 '시연 모드' 버튼으로 켜고, 다음/이전(또는 발표 리모컨의 PageDown/PageUp)으로 장면을 넘긴다.
+// 0번 장면은 준비 점검: A안·B안 예시 배치, 방문자 600명, 분석한 영상이 갖춰졌는지 보고 버튼으로 맞춘다.
+// '자동 재생'을 켜면 장면이 정해진 시간마다 넘어가서, 사람이 없는 부스에서도 혼자 돌아간다.
+
+import { $, h, icon, toast } from "./ui.js";
+import { bumpLayout, emit, resultStatus, saveNow, store } from "./store.js";
+import { api } from "./api.js";
+
+const VISITORS = 600;
+const SAMPLE = { A: { key: "video-a", prefix: "A안 · 영상 매장" }, B: { key: "video-b", prefix: "B안 · 영상 분석 반영" } };
+
+// 인식률은 테스트 영상 두 장면을 손으로 센 값 (시연 대본 문서 '지금 인식률').
+const RECOG = { recall: "약 35%", precision: "약 90%" };
+
+const STEPS = [
+  {
+    title: "시연 준비", sec: 0, prep: true,
+    route: () => "seller",
+    todo: "아래 항목이 모두 초록이 되면 '다음'으로 시작해요. 영상 분석은 몇 분 걸리니 미리 돌려 두세요.",
+  },
+  {
+    title: "문제", sec: 30,
+    route: () => "seller?layout=A",
+    todo: "대시보드에서 A안(영상 매장)을 띄워 둔 채로 시작해요.",
+    say: "팝업·매장 운영자는 손님이 어디서 막히고 어디를 그냥 지나치는지 감으로만 압니다. 저희는 매장 영상 하나로 이걸 숫자로 보여 드립니다.",
+  },
+  {
+    title: "영상 → 사람 인식", sec: 60,
+    route: (c) => (c.track ? `seller/scan?track=${c.track.id}&view=video` : "seller/scan"),
+    todo: "미리 분석해 둔 영상이 재생돼요. 색 선이 한 사람이 지나온 길이에요.",
+    say: "천장 카메라 영상에서 사람을 찾고, 같은 사람을 프레임마다 이어 붙여 동선을 만듭니다. 특정 색 옷을 입은 직원은 빼고 손님만 셉니다.",
+    facts: () => [`한 화면 손님 중 ${RECOG.recall} 인식`, `잡은 것의 ${RECOG.precision}가 실제 사람`],
+  },
+  {
+    title: "동선 지도", sec: 45,
+    route: (c) => (c.track ? `seller/scan?track=${c.track.id}&view=map` : "seller/scan"),
+    todo: "사람을 지운 빈 매장 위에 전체 동선을 겹쳐 그린 지도예요.",
+    say: "사람을 지운 빈 매장 위에 모든 손님의 길을 겹쳤습니다. 영상 속 바닥의 네 점을 도면에 맞추면 이 동선이 실제 매장 도면 위로 옮겨집니다.",
+    facts: (c) => (c.track?.summary ? [`${Math.round(c.track.summary.seconds)}초 영상에서 동선 ${c.track.summary.paths}개`] : []),
+  },
+  {
+    title: "배치 추천", sec: 60,
+    route: (c) => (c.track ? `seller/insight?track=${c.track.id}` : "seller/insight"),
+    todo: "도면 위 동선과 '매대별 추천'을 가리키며 말해요.",
+    say: "중앙 세일 부스는 손님의 25%가 지나가지만 16%만 멈춥니다. 할인·한정 상품으로 발길을 잡을 자리예요. 신발 아일랜드 1은 지나간 사람의 33%가 멈추는 골든 존이라 주력 상품을 둡니다.",
+  },
+  {
+    title: "실측 vs 예측", sec: 60,
+    route: (c) => (c.track ? `seller/insight?track=${c.track.id}` : "seller/insight"),
+    focus: "실측과 예측 비교",
+    todo: "'실측과 예측 비교'에서 '시뮬레이션 돌려서 견주기'를 눌러요. 결과까지 10초쯤 걸려요.",
+    say: "시뮬레이션을 믿을 수 있을까요? 영상 동선과 비교하면 매대별 방문 순위 상관이 0.69이고, 가장 많이 들르는 매대 3곳 중 2곳이 맞습니다.",
+  },
+  {
+    title: "A안 vs B안", sec: 120, needsPeak: true,
+    route: () => `seller/compare${["A", "B"].every((id) => resultStatus(id) === "fresh") ? "" : "?rerun=1"}`,
+    todo: "계산이 끝나면 아래 재생 버튼을 눌러 두 매장을 같이 움직여요. 오른쪽 추천 카드가 B안을 가리켜요.",
+    say: "영상과 시뮬레이션에서 줄이 생긴 행거를 넓히고, 통로를 막던 박스와 마네킹을 치운 게 B안입니다. 주말 피크 600명을 가정하면 입구 혼잡이 1.1에서 0.86명/㎡로, 줄이 길어 포기한 횟수가 154회에서 99회로 줄어요. 대신 행거 1-2 앞 대기는 6명에서 10명으로 늘어납니다. 이런 맞바꿈까지 보여 주는 게 저희 도구입니다.",
+    facts: () => ["방문자 600명 · 오픈 직후 집중 · 60분", "시뮬레이션 예측"],
+  },
+  {
+    title: "B2B · B2C", sec: 60,
+    route: () => "buyer",
+    todo: "구매자 모드의 성수 지도를 띄워 두고 마무리해요.",
+    say: "운영사와 브랜드에는 영상 분석, 배치 추천, A/B 예측을 리포트로 드립니다. 손님은 이 성수 디지털 트윈 지도에서 팝업을 찾고, 그 위에 브랜드 미션이 붙습니다. 미션으로 손님을 매장 안 원하는 자리까지 데려오고, 그 효과를 다시 리포트로 측정합니다.",
+  },
+];
+
+const saved = (() => { try { return JSON.parse(sessionStorage.getItem("tour") || "{}"); } catch { return {}; } })();
+const st = { open: !!saved.open, step: Math.min(saved.step || 0, STEPS.length - 1), script: saved.script !== false, auto: false };
+const ctx = { track: null, tracks: null };
+let panel = null, autoTimer = null, autoStart = 0, autoRaf = 0;
+
+const persist = () => sessionStorage.setItem("tour", JSON.stringify({ open: st.open, step: st.step, script: st.script }));
+const go = (path) => { if (location.hash !== `#/${path}`) location.hash = `#/${path}`; };
+
+export function initTour(button) {
+  button.addEventListener("click", () => (st.open ? close() : open()));
+  document.addEventListener("keydown", (e) => {
+    if (!st.open || e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+    if (e.key === "PageDown" || (e.altKey && e.key === "ArrowRight")) { e.preventDefault(); move(1); }
+    if (e.key === "PageUp" || (e.altKey && e.key === "ArrowLeft")) { e.preventDefault(); move(-1); }
+  });
+  if (st.open) open(false);
+}
+
+async function loadTracks() {
+  if (!api.online) { ctx.tracks = []; return; }
+  try {
+    const res = await api.json("/api/tracks");
+    ctx.tracks = res.tracks.filter((t) => t.status === "done");
+    ctx.track = ctx.tracks.find((t) => t.calibration) || ctx.tracks[0] || null;
+  } catch { ctx.tracks = []; }
+}
+
+async function open(navigate = true) {
+  st.open = true;
+  persist();
+  $("#tour-btn")?.setAttribute("aria-pressed", "true");
+  if (!panel) {
+    panel = h("aside", { class: "tour", role: "dialog", "aria-label": "시연 모드", "aria-modal": "false" });
+    document.body.append(panel);
+  }
+  render();
+  await loadTracks();
+  render();
+  if (navigate) enter();
+}
+
+function close() {
+  stopAuto();
+  st.open = false;
+  persist();
+  $("#tour-btn")?.setAttribute("aria-pressed", "false");
+  panel?.remove();
+  panel = null;
+}
+
+function move(d) {
+  const next = Math.max(0, Math.min(STEPS.length - 1, st.step + d));
+  if (next === st.step) { if (st.auto && d > 0) stopAuto(); return; }
+  st.step = next;
+  persist();
+  render();
+  enter();
+}
+
+// 장면에 들어갈 때: 피크 가정이 필요한 장면이면 방문자 수를 맞추고, 그 장면 화면으로 옮긴 뒤 짚을 곳으로 스크롤한다.
+function enter() {
+  const s = STEPS[st.step];
+  if (s.needsPeak && store.seller.settings.visitors !== VISITORS) {
+    store.seller.settings.visitors = VISITORS;
+    toast(`시연 조건에 맞춰 방문자를 ${VISITORS}명으로 바꿨어요`);
+  }
+  go(s.route(ctx));
+  if (s.focus) {
+    let tries = 0;
+    const find = () => {
+      const el = [...document.querySelectorAll("#main h2")].find((x) => x.textContent.includes(s.focus));
+      if (el) el.closest("section")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      else if (++tries < 30) setTimeout(find, 300);
+    };
+    setTimeout(find, 300);
+  }
+  if (st.auto) scheduleAuto();
+}
+
+// ── 자동 재생 ──
+function scheduleAuto() {
+  clearTimeout(autoTimer);
+  autoStart = performance.now();
+  autoTimer = setTimeout(() => (st.step < STEPS.length - 1 ? move(1) : stopAuto()), stepMs());
+  scheduleAutoBarOnly();
+}
+const stepMs = () => Math.max(8, STEPS[st.step].sec || 8) * 1000;
+function startAuto() {
+  st.auto = true;
+  if (st.step === 0) { st.step = 1; persist(); }
+  render();
+  enter();
+}
+function stopAuto() {
+  st.auto = false;
+  clearTimeout(autoTimer);
+  cancelAnimationFrame(autoRaf);
+  if (panel) render();
+}
+
+// ── 준비 점검 ──
+function checks() {
+  const S = store.seller;
+  const t = ctx.track;
+  return [
+    { label: "서버 연결", ok: api.online, hint: "python app.py로 서버를 켜고 이 화면을 다시 열어 주세요." },
+    {
+      label: "분석해 둔 영상", ok: !!t,
+      detail: t ? `#${t.id} ${t.name}${t.calibration ? "" : " · 도면 맞추기 전"}` : null,
+      hint: ctx.tracks === null ? "불러오는 중…" : "동선 스캔에서 매장 영상을 미리 분석해 두세요. 몇 분 걸려요.",
+      action: !t && api.online ? { label: "동선 스캔 열기", run: () => go("seller/scan") } : null,
+    },
+    {
+      label: "영상과 도면 맞추기", ok: !!t?.calibration,
+      hint: "배치 추천에서 영상과 도면의 같은 지점 4곳을 찍어 두세요.",
+      action: t && !t.calibration ? { label: "배치 추천 열기", run: () => go(`seller/insight?track=${t.id}`) } : null,
+    },
+    ...["A", "B"].map((slot) => ({
+      label: `${slot}안 = ${SAMPLE[slot].prefix.split(" · ")[1]}`, ok: S.layouts[slot].name.startsWith(SAMPLE[slot].prefix),
+      detail: `지금: ${S.layouts[slot].name}`,
+      action: api.online ? { label: `${slot}안 넣기`, run: () => loadSample(slot) } : null,
+    })),
+    {
+      label: `방문자 ${VISITORS}명 (주말 피크)`, ok: S.settings.visitors === VISITORS,
+      detail: `지금: ${S.settings.visitors}명 · 새로고침하면 처음 값으로 돌아가요`,
+      action: { label: `${VISITORS}명으로`, run: () => { S.settings.visitors = VISITORS; render(); } },
+    },
+    { label: "화면 폭 1440px 이상", ok: innerWidth >= 1440, detail: `지금 ${innerWidth}px`, hint: "배치 편집·비교는 넓은 화면에서 잘 보여요. 창을 키우거나 확대 비율을 낮춰 주세요." },
+  ];
+}
+
+async function loadSample(slot) {
+  const S = store.seller;
+  const L = S.layouts[slot];
+  if (!confirm(`${slot}안 슬롯의 지금 배치("${L.name}")를 시연용 예시로 바꿔요.\n지금 배치는 되돌릴 수 없어요. 필요하면 배치 편집에서 JSON으로 먼저 내보내 두세요.\n\n바꿀까요?`)) return;
+  try {
+    const d = await api.json(`/api/demo/layouts/${SAMPLE[slot].key}`);
+    for (const k of Object.keys(L)) if (!(k in d) && k !== "id") delete L[k];
+    Object.assign(L, structuredClone(d), { id: slot, updatedAt: Date.now() });
+    delete S.results[slot];
+    bumpLayout(slot);
+    await saveNow(slot);
+    emit("layout-replaced", slot);
+    toast(`${slot}안에 "${d.name}"을(를) 넣었어요`);
+  } catch (e) {
+    toast(`예시 배치를 넣지 못했어요: ${e.message}`, { tone: "warn", duration: 5000 });
+  }
+  render();
+}
+
+// ── 그리기 ──
+function render() {
+  if (!panel) return;
+  const s = STEPS[st.step];
+  const n = STEPS.length - 1; // 준비 장면은 번호에서 뺀다
+  const head = h("div", { class: "tour-head" },
+    h("span", { class: "tour-badge" }, icon("play", 12), "시연 모드"),
+    h("span", { class: "tour-count num" }, s.prep ? "준비" : `${st.step} / ${n}`),
+    h("span", { style: { flex: 1 } }),
+    h("button", { class: "icon-btn tour-icon", "aria-pressed": String(!st.script), title: st.script ? "대본 숨기기 (화면 공유할 때)" : "대본 보이기", "aria-label": st.script ? "대본 숨기기" : "대본 보이기",
+      onclick: () => { st.script = !st.script; persist(); render(); } }, icon(st.script ? "minus" : "plus", 16)),
+    h("button", { class: "icon-btn tour-icon", "aria-label": "시연 모드 닫기", title: "시연 모드 닫기", onclick: close }, icon("x", 16)),
+  );
+  const title = h("h2", { class: "tour-title" }, s.title, s.sec ? h("span", { class: "tour-sec" }, s.sec >= 60 ? `${s.sec / 60}분` : `${s.sec}초`) : null);
+
+  let main = null;
+  if (st.script) {
+    if (s.prep) {
+      const list = checks();
+      const missing = list.filter((c) => !c.ok && c.action && /넣기|명으로/.test(c.action.label));
+      main = h("div", { class: "tour-main" },
+        h("p", { class: "tour-todo" }, s.todo),
+        h("ul", { class: "tour-checks" }, ...list.map((c) => h("li", { class: c.ok ? "is-ok" : "is-todo" },
+          h("span", { class: "tour-check" }, icon(c.ok ? "check" : "minus", 12)),
+          h("div", {},
+            h("b", {}, c.label),
+            c.detail ? h("span", { class: "t-tiny" }, c.detail) : null,
+            !c.ok && c.hint ? h("span", { class: "t-tiny tour-hint" }, c.hint) : null),
+          !c.ok && c.action ? h("button", { class: "btn btn-secondary btn-sm", onclick: c.action.run }, c.action.label) : null,
+        ))),
+        missing.length > 1 ? h("button", { class: "btn btn-secondary btn-sm btn-block", onclick: async () => {
+          for (const c of missing) await c.action.run();
+        } }, "한 번에 맞추기") : null,
+      );
+    } else {
+      const facts = s.facts?.(ctx) || [];
+      main = h("div", { class: "tour-main" },
+        h("p", { class: "tour-label" }, "화면에서"),
+        h("p", { class: "tour-todo" }, s.todo),
+        h("p", { class: "tour-label" }, "말할 내용"),
+        h("blockquote", { class: "tour-say" }, s.say),
+        facts.length ? h("div", { class: "tour-facts" }, ...facts.map((f) => h("span", {}, f))) : null,
+      );
+    }
+  }
+
+  const dots = h("ol", { class: "tour-dots", "aria-label": "장면" }, ...STEPS.map((x, i) => h("li", {},
+    h("button", { "aria-current": i === st.step ? "step" : null, "aria-label": `${i ? `${i}. ` : ""}${x.title}`, title: x.title,
+      onclick: () => { st.step = i; persist(); render(); enter(); } }))));
+  const nav = h("div", { class: "tour-nav" },
+    h("button", { class: "btn btn-ghost btn-sm", disabled: st.step === 0, onclick: () => move(-1) }, icon("chevron-left", 15), "이전"),
+    dots,
+    h("button", { class: "btn btn-primary btn-sm", disabled: st.step === n, onclick: () => move(1) }, st.step === 0 ? "시작" : "다음", icon("chevron-right", 15)),
+  );
+  const auto = h("div", { class: "tour-auto" },
+    h("button", { class: "btn btn-ghost btn-sm", "aria-pressed": String(st.auto), onclick: () => (st.auto ? stopAuto() : startAuto()) },
+      icon(st.auto ? "pause" : "play", 13), st.auto ? "자동 재생 멈추기" : "자동 재생"),
+    st.auto ? h("span", { class: "tour-auto-bar", "aria-hidden": "true" }, h("i")) : h("span", { class: "t-tiny" }, "리모컨: PageDown / PageUp"),
+  );
+
+  panel.classList.toggle("is-compact", !st.script);
+  panel.replaceChildren(head, title, main, nav, auto);
+  if (st.auto) scheduleAutoBarOnly();
+}
+
+// render()가 진행 막대를 새로 만들었을 때 타이머는 그대로 두고 막대만 이어서 그린다.
+function scheduleAutoBarOnly() {
+  cancelAnimationFrame(autoRaf);
+  const ms = stepMs();
+  const bar = panel?.querySelector(".tour-auto-bar i");
+  const tick = () => {
+    if (!st.auto || !bar?.isConnected) return;
+    bar.style.width = `${Math.min(100, ((performance.now() - autoStart) / ms) * 100)}%`;
+    autoRaf = requestAnimationFrame(tick);
+  };
+  tick();
+}

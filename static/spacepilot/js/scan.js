@@ -41,7 +41,7 @@ const ART = {
 };
 const art = (k) => h("span", { class: "scan-art", "aria-hidden": "true", html: `<svg viewBox="0 0 64 48" width="64" height="48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ART[k]}</svg>` });
 
-export function mount(root) {
+export function mount(root, params = {}) {
   let alive = true;
   let step = "guide";
   let file = null; // { name, size, url, raw }
@@ -287,6 +287,7 @@ export function mount(root) {
       { value: "map", label: "동선 지도", icon: "route" },
       ...(f["staff.jpg"] ? [{ value: "staff", label: "직원 확인", icon: "users" }] : []),
     ];
+    const firstView = tabs.some((t) => t.value === params.view) ? params.view : "video";
     const staffLabel = STAFF_COLORS.find(([v]) => v === s.staff_color)?.[1];
     const kv = (k, v) => h("div", { class: "kv" }, h("dt", {}, k), h("dd", { class: "num" }, v));
 
@@ -300,7 +301,7 @@ export function mount(root) {
         h("section", { class: "panel scan-viewer" },
           h("div", { class: "scan-viewer-head" },
             h("div", {}, h("h2", { class: "t-h2" }, "추적 결과"), h("p", { class: "t-small" }, s.paths ? `손님 동선 ${s.paths}개를 찾았어요` : "따라갈 만큼 오래 보인 사람이 없었어요")),
-            segmented(tabs, "video", (v) => views[v](), { label: "보기 방식", size: "sm" }),
+            segmented(tabs, firstView, (v) => views[v](), { label: "보기 방식", size: "sm" }),
           ),
           media, legend,
         ),
@@ -328,10 +329,27 @@ export function mount(root) {
         ),
       ),
     );
-    views.video();
+    views[firstView]();
   }
 
-  go("guide");
+  // #/seller/scan?track=<id>[&view=map] — 이미 끝난 분석 결과를 바로 연다 (시연 모드가 쓴다).
+  async function openTrack(id) {
+    body.replaceChildren(h("section", { class: "panel scan-panel" }, h("span", { class: "spinner" }), h("p", { class: "t-small" }, `분석 #${id} 결과를 불러오고 있어요…`)));
+    try {
+      const b = await api.json(`/api/tracks/${id}`);
+      if (!alive) return;
+      if (b.status !== "done") throw new Error(b.status === "failed" ? (b.error || "분석이 실패한 영상이에요.") : "아직 분석 중인 영상이에요.");
+      track = b; trackId = b.id;
+      go("result");
+    } catch (e) {
+      if (!alive) return;
+      toast(`분석 #${id}을(를) 열지 못했어요: ${e.message}`, { tone: "warn", duration: 5000 });
+      go("guide");
+    }
+  }
+
+  if (Number(params.track) && api.online) openTrack(Number(params.track));
+  else go("guide");
 
   return () => {
     alive = false;
