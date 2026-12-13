@@ -349,3 +349,4 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
 .tour-auto-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .tour { animation: none; } }
 @media (max-width: 760px) { .tour-btn { display: none; } .tour { right: 10px; bottom: 10px; } }
+.tour-select { margin-top: 3px; height: 28px; font-size: 12.5px; max-width: 100%; }

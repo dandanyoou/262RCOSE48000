@@ -4,7 +4,7 @@
 // '자동 재생'을 켜면 장면이 정해진 시간마다 넘어가서, 사람이 없는 부스에서도 혼자 돌아간다.
 
 import { $, h, icon, toast } from "./ui.js";
-import { bumpLayout, emit, resultStatus, saveNow, store } from "./store.js";
+import { bumpLayout, emit, on, resultStatus, saveNow, store } from "./store.js";
 import { api } from "./api.js";
 
 const VISITORS = 600;
@@ -43,15 +43,15 @@ const STEPS = [
   {
     title: "배치 추천", sec: 60,
     route: (c) => (c.track ? `seller/insight?track=${c.track.id}` : "seller/insight"),
-    todo: "도면 위 동선과 '매대별 추천'을 가리키며 말해요.",
-    say: "중앙 세일 부스는 손님의 25%가 지나가지만 16%만 멈춥니다. 할인·한정 상품으로 발길을 잡을 자리예요. 신발 아일랜드 1은 지나간 사람의 33%가 멈추는 골든 존이라 주력 상품을 둡니다.",
+    todo: "도면 위 동선과 '매대별 추천'을 가리키며 말해요. 멘트의 숫자는 지금 연 분석에서 가져와요.",
+    say: (c) => adviceLine(c),
   },
   {
     title: "실측 vs 예측", sec: 60,
     route: (c) => (c.track ? `seller/insight?track=${c.track.id}` : "seller/insight"),
     focus: "실측과 예측 비교",
     todo: "'실측과 예측 비교'에서 '시뮬레이션 돌려서 견주기'를 눌러요. 결과까지 10초쯤 걸려요.",
-    say: "시뮬레이션을 믿을 수 있을까요? 영상 동선과 비교하면 매대별 방문 순위 상관이 0.69이고, 가장 많이 들르는 매대 3곳 중 2곳이 맞습니다.",
+    say: (c) => compareLine(c),
   },
   {
     title: "A안 vs B안", sec: 120, needsPeak: true,
@@ -68,13 +68,48 @@ const STEPS = [
   },
 ];
 
+const pct = (x) => `${Math.round(x * 100)}%`;
+// 이름 뒤 은/는: 받침이 있으면 '은'. 숫자로 끝나면 읽는 소리로 (영·일·삼·육·칠·팔 → 은).
+const topic = (w) => {
+  const c = w.trim().slice(-1);
+  const code = c.charCodeAt(0) - 0xac00;
+  const batchim = code >= 0 && code < 11172 ? code % 28 !== 0 : "013678".includes(c);
+  return `${w}${batchim ? "은" : "는"}`;
+};
+
+// 배치 추천 멘트: 지금 연 분석에서 골든 존 1등과, 많이 지나가지만 잘 안 멈추는 매대를 고른다.
+function adviceLine(c) {
+  const els = c.insight?.elements?.filter((e) => e.share != null) || [];
+  if (!els.length) return c.insight === undefined ? "분석 결과를 불러오는 중이에요…" : "이 분석에는 도면 위 매대 결과가 없어요. 먼저 영상과 도면을 맞춰 주세요.";
+  const by = (a, b) => b.share - a.share;
+  const hero = els.filter((e) => e.zone === "golden").sort(by)[0];
+  const pass = els.filter((e) => e.zone === "pass");
+  const weak = pass.filter((e) => e.stop_rate <= 0.2).sort(by)[0] || pass.sort((a, b) => a.stop_rate - b.stop_rate)[0];
+  const parts = [];
+  if (hero) parts.push(`${topic(hero.label)} 손님의 ${pct(hero.share)}가 지나가고 그중 ${pct(hero.stop_rate)}가 멈추는 골든 존이라 주력 상품을 둡니다.`);
+  if (weak) parts.push(`${topic(weak.label)} ${pct(weak.share)}가 지나가지만 ${weak.stop_rate ? `${pct(weak.stop_rate)}만 멈춥니다` : "멈춘 사람이 없었어요"}. 할인·한정 상품으로 발길을 잡을 자리예요.`);
+  return parts.join(" ") || "매대별 추천 카드를 가리키며 설명해요.";
+}
+
+// 실측 vs 예측 멘트: 배치 추천 화면에서 '견주기'를 누르면 받은 숫자로 채운다.
+function compareLine(c) {
+  const r = c.compare?.trackId === c.track?.id ? c.compare : null;
+  if (!r) return "시뮬레이션을 믿을 수 있을까요? 영상 동선과 견줘 보겠습니다. ('견주기'를 누르면 이 멘트에 실제 숫자가 채워져요.)";
+  const rho = r.spearman == null ? "계산할 수 없음" : r.spearman.toFixed(2);
+  const base = `시뮬레이션을 믿을 수 있을까요? 영상 동선과 비교하면 매대별 방문 순위 상관이 ${rho}이고, 가장 많이 들르는 매대 ${r.topHit.k}곳 중 ${r.topHit.hit}곳이 맞습니다.`;
+  const weak = (r.spearman ?? 0) < 0.65 || r.topHit.hit < Math.ceil(r.topHit.k / 2);
+  return weak ? `${base} 아직 완벽하진 않아서, 매장 영상이 쌓일수록 시뮬레이션을 실제 동선에 맞춰 갑니다.` : base;
+}
+
 const saved = (() => { try { return JSON.parse(sessionStorage.getItem("tour") || "{}"); } catch { return {}; } })();
-const st = { open: !!saved.open, step: Math.min(saved.step || 0, STEPS.length - 1), script: saved.script !== false, auto: false };
-const ctx = { track: null, tracks: null };
+const st = { trackId: saved.trackId || null, open: !!saved.open, step: Math.min(saved.step || 0, STEPS.length - 1), script: saved.script !== false, auto: false };
+const ctx = { track: null, tracks: null, insight: undefined, compare: null };
 let panel = null, autoTimer = null, autoStart = 0, autoRaf = 0;
 
-const persist = () => sessionStorage.setItem("tour", JSON.stringify({ open: st.open, step: st.step, script: st.script }));
+const persist = () => sessionStorage.setItem("tour", JSON.stringify({ open: st.open, step: st.step, script: st.script, trackId: st.trackId }));
 const go = (path) => { if (location.hash !== `#/${path}`) location.hash = `#/${path}`; };
+
+on((topic, payload) => { if (topic === "track-compare") { ctx.compare = payload; render(); } });
 
 export function initTour(button) {
   button.addEventListener("click", () => (st.open ? close() : open()));
@@ -91,8 +126,27 @@ async function loadTracks() {
   try {
     const res = await api.json("/api/tracks");
     ctx.tracks = res.tracks.filter((t) => t.status === "done");
-    ctx.track = ctx.tracks.find((t) => t.calibration) || ctx.tracks[0] || null;
+    // 시연에 쓸 분석: 준비 장면에서 고른 것 → 도면을 맞춘 가장 최근 분석 → 가장 최근 분석
+    ctx.track = ctx.tracks.find((t) => t.id === st.trackId) || ctx.tracks.find((t) => t.calibration) || ctx.tracks[0] || null;
   } catch { ctx.tracks = []; }
+  await loadInsight();
+}
+
+async function loadInsight() {
+  ctx.insight = undefined;
+  if (!ctx.track?.calibration) { ctx.insight = null; return; }
+  try { ctx.insight = await api.json(`/api/tracks/${ctx.track.id}/insight`, { method: "POST", body: "{}" }); }
+  catch { ctx.insight = null; }
+}
+
+async function pickTrack(id) {
+  ctx.track = ctx.tracks.find((t) => t.id === id) || ctx.track;
+  st.trackId = ctx.track?.id || null;
+  ctx.compare = null;
+  persist();
+  render();
+  await loadInsight();
+  render();
 }
 
 async function open(navigate = true) {
@@ -175,8 +229,8 @@ function checks() {
   return [
     { label: "서버 연결", ok: api.online, hint: "python app.py로 서버를 켜고 이 화면을 다시 열어 주세요." },
     {
-      label: "분석해 둔 영상", ok: !!t,
-      detail: t ? `#${t.id} ${t.name}${t.calibration ? "" : " · 도면 맞추기 전"}` : null,
+      label: "시연에 쓸 분석", ok: !!t, picker: ctx.tracks?.length > 1,
+      detail: t ? `#${t.id} ${t.name}${t.calibration ? "" : " · 도면 맞추기 전"} · 동선 ${t.summary?.paths ?? "?"}개` : null,
       hint: ctx.tracks === null ? "불러오는 중…" : "동선 스캔에서 매장 영상을 미리 분석해 두세요. 몇 분 걸려요.",
       action: !t && api.online ? { label: "동선 스캔 열기", run: () => go("seller/scan") } : null,
     },
@@ -244,7 +298,10 @@ function render() {
           h("span", { class: "tour-check" }, icon(c.ok ? "check" : "minus", 12)),
           h("div", {},
             h("b", {}, c.label),
-            c.detail ? h("span", { class: "t-tiny" }, c.detail) : null,
+            c.picker
+              ? h("select", { class: "select tour-select", "aria-label": "시연에 쓸 분석", onchange: (e) => pickTrack(Number(e.target.value)) },
+                ...ctx.tracks.map((x) => h("option", { value: x.id, selected: x.id === ctx.track?.id }, `#${x.id} ${x.name}${x.calibration ? "" : " · 도면 맞추기 전"}`)))
+              : c.detail ? h("span", { class: "t-tiny" }, c.detail) : null,
             !c.ok && c.hint ? h("span", { class: "t-tiny tour-hint" }, c.hint) : null),
           !c.ok && c.action ? h("button", { class: "btn btn-secondary btn-sm", onclick: c.action.run }, c.action.label) : null,
         ))),
@@ -258,7 +315,7 @@ function render() {
         h("p", { class: "tour-label" }, "화면에서"),
         h("p", { class: "tour-todo" }, s.todo),
         h("p", { class: "tour-label" }, "말할 내용"),
-        h("blockquote", { class: "tour-say" }, s.say),
+        h("blockquote", { class: "tour-say" }, typeof s.say === "function" ? s.say(ctx) : s.say),
         facts.length ? h("div", { class: "tour-facts" }, ...facts.map((f) => h("span", {}, f))) : null,
       );
     }

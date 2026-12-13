@@ -6,7 +6,7 @@
 //    비율을 같은 잣대로 견준다 (POST /api/tracks/<id>/compare).
 
 import { h, icon, badge, toast, segmented, storage } from "./ui.js";
-import { store, runServerSim } from "./store.js";
+import { emit, store, runServerSim } from "./store.js";
 import { api } from "./api.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -302,6 +302,7 @@ export function mount(root, params = {}) {
       const r = await api.json(`/api/tracks/${track.id}/compare`, { method: "POST", body: JSON.stringify({ simrun_id: run.simrunId }) });
       if (!alive || my !== cmpToken) return;
       cmp = r;
+      emit("track-compare", { trackId: track.id, spearman: r.spearman, topHit: r.top_hit }); // 시연 모드 멘트에 실제 숫자를 채운다
     } catch (e) {
       if (!alive || my !== cmpToken) return;
       cmp = { error: e.message };
