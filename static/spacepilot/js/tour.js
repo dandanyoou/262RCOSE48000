@@ -10,8 +10,9 @@ import { api } from "./api.js";
 const VISITORS = 600;
 const SAMPLE = { A: { key: "video-a", prefix: "A안 · 영상 매장" }, B: { key: "video-b", prefix: "B안 · 영상 분석 반영" } };
 
-// 인식률은 테스트 영상 두 장면을 손으로 센 값 (시연 대본 문서 '지금 인식률').
-const RECOG = { recall: "약 35%", precision: "약 90%" };
+// 인식률은 테스트 영상 두 장면(3초·7초)을 손으로 센 값 (시연 대본 문서 '지금 인식률').
+// 기본 모델 YOLOv8n은 약 35%, RODO_YOLO_MODEL로 YOLOv8m을 쓰면 약 43%였다 (분석은 약 6.7배 느려진다).
+const RECOG = { small: "약 35%", large: "약 43%", precision: "약 90%" };
 
 const STEPS = [
   {
@@ -30,7 +31,7 @@ const STEPS = [
     route: (c) => (c.track ? `seller/scan?track=${c.track.id}&view=video` : "seller/scan"),
     todo: "미리 분석해 둔 영상이 재생돼요. 색 선이 한 사람이 지나온 길이에요.",
     say: "천장 카메라 영상에서 사람을 찾고, 같은 사람을 프레임마다 이어 붙여 동선을 만듭니다. 특정 색 옷을 입은 직원은 빼고 손님만 셉니다.",
-    facts: () => [`한 화면 손님 중 ${RECOG.recall} 인식`, `잡은 것의 ${RECOG.precision}가 실제 사람`],
+    facts: () => [`한 화면 손님 인식: 기본 모델 ${RECOG.small} · 큰 모델 ${RECOG.large}`, `잡은 것의 ${RECOG.precision}가 실제 사람`],
   },
   {
     title: "동선 지도", sec: 45,
