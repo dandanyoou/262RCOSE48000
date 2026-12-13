@@ -27,6 +27,8 @@ export const store = {
     serverVersion: {}, // slot → 이 창이 마지막으로 서버와 맞춘 버전 (저장할 때 base_version으로 보낸다)
     // slot → { status, simrunId, layoutVersion, result, error }
     serverRuns: {},
+    // "트랙:슬롯:배치버전:방문자" → 실측 vs 예측 결과. 시연 준비에서 미리 계산해 두면 배치 추천 화면이 바로 보여 준다.
+    trackCompares: {},
   },
   buyer: {
     saved: new Set(storage.get("saved", ["p02"])),
@@ -168,4 +170,16 @@ export async function runServerSim(slot) {
     set({ status: "failed", error: e.message });
   }
   return S.serverRuns[slot];
+}
+
+// 실측 vs 예측 — 영상 동선(trackId)과 같은 배치안(slot)으로 돌린 서버 시뮬레이션을 매대마다 견준다.
+export const trackCompareKey = (trackId, slot) => `${trackId}:${slot}:${store.seller.layoutVersion[slot]}:${store.seller.settings.visitors}`;
+export async function runTrackCompare(trackId, slot) {
+  const key = trackCompareKey(trackId, slot);
+  const run = await runServerSim(slot); // 지금 배치를 먼저 저장하고 같은 모양으로 돌린다
+  if (!run || run.status !== "done") throw new Error(run?.error || "시뮬레이션을 돌리지 못했어요.");
+  const r = await api.json(`/api/tracks/${trackId}/compare`, { method: "POST", body: JSON.stringify({ simrun_id: run.simrunId }) });
+  store.seller.trackCompares[key] = r;
+  emit("track-compare", { trackId, slot, key });
+  return r;
 }

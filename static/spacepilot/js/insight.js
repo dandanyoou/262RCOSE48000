@@ -6,7 +6,7 @@
 //    비율을 같은 잣대로 견준다 (POST /api/tracks/<id>/compare).
 
 import { h, icon, badge, toast, segmented, storage } from "./ui.js";
-import { emit, store, runServerSim } from "./store.js";
+import { on, store, runTrackCompare, trackCompareKey } from "./store.js";
 import { api } from "./api.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -105,8 +105,8 @@ export function mount(root, params = {}) {
   function pick(t) {
     track = t;
     result = null;
-    cmp = null;
     if (t.calibration) slot = t.calibration.slot;
+    cmp = store.seller.trackCompares[trackCompareKey(t.id, slot)] || null; // 시연 준비에서 미리 계산해 둔 결과
     imgPts = t.calibration ? t.calibration.image_points.map((p) => [...p]) : [];
     flrPts = t.calibration ? t.calibration.floor_points.map((p) => [...p]) : [];
     mode = t.calibration ? "result" : "calibrate";
@@ -297,12 +297,9 @@ export function mount(root, params = {}) {
     cmp = { loading: true };
     render();
     try {
-      const run = await runServerSim(slot);   // 지금 배치를 먼저 저장하고 같은 모양으로 돌린다
-      if (!run || run.status !== "done") throw new Error(run?.error || "시뮬레이션을 돌리지 못했어요.");
-      const r = await api.json(`/api/tracks/${track.id}/compare`, { method: "POST", body: JSON.stringify({ simrun_id: run.simrunId }) });
+      const r = await runTrackCompare(track.id, slot);
       if (!alive || my !== cmpToken) return;
       cmp = r;
-      emit("track-compare", { trackId: track.id, spearman: r.spearman, topHit: r.top_hit }); // 시연 모드 멘트에 실제 숫자를 채운다
     } catch (e) {
       if (!alive || my !== cmpToken) return;
       cmp = { error: e.message };
@@ -371,5 +368,11 @@ export function mount(root, params = {}) {
   }
 
   load();
-  return () => { alive = false; clearTimeout(runTimer); };
+  // 다른 곳(시연 준비)에서 같은 영상·배치로 견준 결과가 오면 바로 보여 준다.
+  const off = on((topic, p) => {
+    if (topic !== "track-compare" || !track || p.trackId !== track.id || p.slot !== slot || cmp?.loading) return;
+    cmp = store.seller.trackCompares[p.key];
+    if (mode === "result") render();
+  });
+  return () => { alive = false; clearTimeout(runTimer); off(); };
 }
