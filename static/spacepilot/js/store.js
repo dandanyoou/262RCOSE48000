@@ -34,6 +34,7 @@ export const store = {
     saved: new Set(storage.get("saved", ["p02"])),
     interests: new Set(storage.get("interests", ["뷰티·향", "라이프스타일"])),
     myReviews: storage.get("myReviews", {}), // popupId → review
+    missions: storage.get("missions", {}), // popupId → 인증한 구역 id 목록 (방문 미션 이벤트)
     timeOfDay: "day",
     view: "mini", // "mini" | "map"
   },
@@ -69,6 +70,7 @@ export function persistBuyer() {
   storage.set("saved", [...b.saved]);
   storage.set("interests", [...b.interests]);
   storage.set("myReviews", b.myReviews);
+  storage.set("missions", b.missions);
 }
 
 // ── 서버 연결 ──────────────────────────────────────────────────────────
