@@ -9,6 +9,7 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { reducedMotion } from "./ui.js";
 
 export { THREE };
@@ -66,13 +67,74 @@ export function contactShadow(w, d, { opacity = 0.32, round = false, spread = 1.
 }
 
 // ── 무대: 렌더러 + 카메라 + 컨트롤 + 라벨 레이어 ──────────────────────────
+
+// ── 성능 등급 ─────────────────────────────────────────────────────────────
+// high: 지금 화질 그대로 / mid: 해상도·그림자 조금 낮춤 / low: 저사양 노트북·폰용.
+// ?q=low|mid|high 또는 localStorage "sp-quality"로 강제할 수 있다. 실행 중 프레임이 느리면 자동으로 한 단계씩 내린다.
+const TIERS = {
+  high: { maxPR: 2, shadowSize: 2048, softShadows: true, bloom: true, msaa: 4 },
+  mid: { maxPR: 1.5, shadowSize: 1024, softShadows: true, bloom: true, msaa: 2 },
+  low: { maxPR: 1, shadowSize: 1024, softShadows: false, bloom: false, msaa: 0 },
+};
+function detectQuality() {
+  try {
+    const forced = new URLSearchParams(location.search).get("q") || localStorage.getItem("sp-quality");
+    if (TIERS[forced]) return forced;
+  } catch { /* 저장소 접근 불가 */ }
+  const cores = navigator.hardwareConcurrency || 4, mem = navigator.deviceMemory || 8;
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  if (cores <= 4 || mem <= 2) return "low";
+  if (coarse || mem <= 4) return "mid";
+  return "high";
+}
+export const quality = { tier: detectQuality(), get settings() { return TIERS[this.tier]; } };
+
+// 움직이지 않는 메시를 재질별로 하나로 합쳐 그리기 횟수(draw call)를 줄인다.
+// root 기준 좌표로 구워 넣으므로 root 자체는 계속 움직여도 된다(호버 들썩임 등).
+// userData.noMerge가 있는 오브젝트(와 그 아래)는 건드리지 않는다 — 켜고 끄는 불빛 등.
+export function mergeStatic(root) {
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const buckets = new Map();
+  const skip = (o) => { for (let p = o; p && p !== root; p = p.parent) if (p.userData.noMerge || !p.visible) return true; return false; };
+  root.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || o.children.length || Array.isArray(o.material)) return;
+    const g = o.geometry;
+    // 재질이 하나뿐이면 geometry.groups는 그릴 때 쓰이지 않으므로 무시해도 된다.
+    if (!g?.attributes?.position || Object.keys(g.morphAttributes).length || skip(o)) return;
+    const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+    if (m.determinant() < 0) return; // 거울 뒤집힘은 면 방향이 바뀌므로 그대로 둔다
+    const sig = Object.keys(g.attributes).sort().map((k) => k + g.attributes[k].itemSize).join(",");
+    const key = [o.material.uuid, o.castShadow, o.receiveShadow, o.renderOrder, !!g.index, sig].join("|");
+    let b = buckets.get(key); if (!b) buckets.set(key, (b = []));
+    b.push({ o, m });
+  });
+  let removed = 0;
+  for (const list of buckets.values()) {
+    if (list.length < 2) continue;
+    const geos = list.map(({ o, m }) => { const c = o.geometry.clone().applyMatrix4(m); c.clearGroups(); return c; });
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) continue;
+    const first = list[0].o;
+    const mesh = new THREE.Mesh(merged, first.material);
+    mesh.castShadow = first.castShadow; mesh.receiveShadow = first.receiveShadow; mesh.renderOrder = first.renderOrder;
+    mesh.userData = { ...first.userData, merged: list.length };
+    for (const { o } of list) o.removeFromParent();
+    root.add(mesh);
+    removed += list.length - 1;
+  }
+  return removed;
+}
+
 export function createStage(container, opts = {}) {
   const { fov = 30, position = [20, 18, 22], target = [0, 0, 0], minDistance = 8, maxDistance = 80, minPolar = 0.35, maxPolar = 1.2, enablePan = false, parallax = 0, shadows = true, onFrame } = opts;
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const Q = quality.settings;
+  const renderer = new THREE.WebGLRenderer({ antialias: quality.tier !== "low", alpha: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, Q.maxPR));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = shadows;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = Q.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
   renderer.setClearColor(0x000000, 0);
   renderer.domElement.classList.add("stage-canvas");
   container.append(renderer.domElement);
@@ -134,13 +196,30 @@ export function createStage(container, opts = {}) {
   resize();
 
   const clock = new THREE.Clock();
+  // 프레임이 계속 느리면(평균 40fps 미만) 해상도 → 블룸 순서로 한 단계씩 낮춘다. 탭이 숨겨졌다 돌아온 프레임은 무시.
+  const perf = { frames: 0, time: 0, settle: 1.2, steps: 0 };
+  const watchdog = (raw) => {
+    if (raw > 0.5 || perf.steps >= 3 || document.visibilityState !== "visible") return;
+    if (perf.settle > 0) { perf.settle -= raw; return; }
+    perf.frames++; perf.time += raw;
+    if (perf.time < 2) return;
+    const fps = perf.frames / perf.time; perf.frames = 0; perf.time = 0;
+    if (fps >= 40) return;
+    perf.steps++; perf.settle = 1;
+    const pr = renderer.getPixelRatio();
+    if (pr > 1.01) { renderer.setPixelRatio(Math.max(1, pr * 0.75)); resize(); }
+    else if (post?.bloom.enabled) post.bloom.enabled = false;
+    else perf.steps = 3;
+    stage.lastDowngrade = { fps: Math.round(fps), pixelRatio: renderer.getPixelRatio(), bloom: !!post?.bloom.enabled };
+  };
   const tmp = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
   const stage = {
     scene, camera, renderer, controls, labels, pointer, container,
     get dragging() { return dragging; },
     frameHooks: new Set(onFrame ? [onFrame] : []),
     render() {
-      const dt = Math.min(0.05, clock.getDelta());
+      const raw = clock.getDelta(), dt = Math.min(0.05, raw);
+      watchdog(raw);
       controls.update();
       for (const fn of stage.frameHooks) fn(dt, stage);
       // 포인터 위치에 따라 아주 미세하게 시점을 옮긴다 (드래그 중·모션 감소 시 끔)
@@ -164,7 +243,7 @@ export function createStage(container, opts = {}) {
     enablePostFX({ strength = 0.55, radius = 0.55, threshold = 0.85 } = {}) {
       if (post) return post;
       const w = Math.max(1, container.clientWidth), hh = Math.max(1, container.clientHeight);
-      const rt = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, samples: 4 });
+      const rt = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, samples: quality.settings.msaa });
       const composer = new EffectComposer(renderer, rt);
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, hh);
@@ -173,6 +252,7 @@ export function createStage(container, opts = {}) {
       // UnrealBloomPass의 블러가 알파를 1로 만들어 투명 배경이 까맣게 되므로, 합성 시 색만 더하고 알파는 원본을 유지한다.
       const bm = bloom.blendMaterial;
       if (bm) { bm.blending = THREE.CustomBlending; bm.blendEquation = THREE.AddEquation; bm.blendSrc = THREE.SrcAlphaFactor; bm.blendDst = THREE.OneFactor; bm.blendSrcAlpha = THREE.ZeroFactor; bm.blendDstAlpha = THREE.OneFactor; }
+      bloom.enabled = quality.settings.bloom;
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
       const grade = new ShaderPass({
@@ -194,6 +274,9 @@ export function createStage(container, opts = {}) {
       stage.post = post;
       return post;
     },
+    // 정적인 장면은 그림자 지도를 한 번만 그리고, 물체가 움직일 때만 다시 그린다.
+    freezeShadows() { renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true; },
+    invalidateShadows() { renderer.shadowMap.needsUpdate = true; },
     start() { renderer.setAnimationLoop(() => stage.render()); },
     stop() { renderer.setAnimationLoop(null); },
     pick(objects, e) {
