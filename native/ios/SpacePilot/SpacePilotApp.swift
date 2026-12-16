@@ -35,11 +35,11 @@ struct LoadingView: View {
             Image(systemName: "cube")
                 .font(.system(size: 40, weight: .regular))
                 .foregroundStyle(Color(red: 0.306, green: 0.357, blue: 0.776))
-            Text("SpacePilot").font(.headline)
+            Text("어딧").font(.headline)
             ProgressView()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("SpacePilot을 여는 중")
+        .accessibilityLabel("어딧을 여는 중")
     }
 }
 

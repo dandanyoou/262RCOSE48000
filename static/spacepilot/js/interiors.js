@@ -2,7 +2,7 @@
 // 배치는 판매자 화면과 같은 layout 구조(LAYOUTS)라 buildStore를 그대로 쓴다.
 // 연결 지점: 판매자가 등록한 배치안(GET /layouts/{popup_id})으로 바꾸면 화면은 그대로 쓴다.
 
-import { THREE, createStage, buildStore, addStudioLights, storeView } from "./miniature.js";
+import { THREE, createStage, buildStore, addStudioLights, storeView, onTextureReady } from "./miniature.js";
 import { LAYOUTS, ELEMENT_KINDS } from "./data.js";
 import { h, icon, segmented, openModal, reducedMotion, toast } from "./ui.js";
 import { store, persistBuyer, emit, on } from "./store.js";
@@ -229,6 +229,7 @@ function model3d(host, layout, { onHover, onPick, large, event }) {
   stage.controls.addEventListener("change", request);
   const ro = new ResizeObserver(request);
   ro.observe(host);
+  const offTex = onTextureReady(request); // 벽·바닥·가구 사진이 늦게 도착하면 한 번 더 그린다
   request();
 
   return {
@@ -258,7 +259,7 @@ function model3d(host, layout, { onHover, onPick, large, event }) {
       const loop = () => { stage.render(); if (performance.now() - t0 < 480) requestAnimationFrame(loop); };
       requestAnimationFrame(loop);
     },
-    dispose() { ro.disconnect(); stage.dispose(); },
+    dispose() { ro.disconnect(); offTex(); stage.dispose(); },
   };
 }
 

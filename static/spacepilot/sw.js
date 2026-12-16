@@ -1,7 +1,7 @@
 // SpacePilot 앱(설치형) 서비스 워커.
 // 화면 뼈대(HTML·CSS·JS)는 항상 새 것을 먼저 받고, 못 받을 때만 저장해 둔 것을 쓴다.
 // 사진은 한 번 받은 것을 다시 쓴다. 영상(구간 요청)과 서버 API는 건드리지 않는다.
-const VERSION = "sp-2026-12-16f";
+const VERSION = "sp-2026-12-16g";
 const SHELL = `${VERSION}-shell`, MEDIA = `${VERSION}-media`;
 const CORE = ["./index.html", "./css/app.css", "./css/buyer.css", "./css/seller.css", "./css/seller-sub.css", "./js/main.js", "./manifest.webmanifest", "./media/app/icon-192.png"];
 

@@ -21,7 +21,7 @@ const lastRoute = storage.get("lastRoute", { seller: "seller", buyer: "buyer" })
 let unmount = null;
 let token = 0;
 
-$("#brand").append(icon("logo", 22), h("span", {}, "SpacePilot"));
+$("#brand").append(icon("logo", 22), h("span", {}, "어딧 AUDIT"));
 
 function parse() {
   const raw = location.hash.replace(/^#\/?/, "") || "seller";
@@ -65,7 +65,7 @@ async function route() {
   main.append(page);
   if (moved) window.scrollTo(0, 0);
   unmount = mod.mount(page, params) || null;
-  document.title = `${ROUTES[path].label} · SpacePilot`;
+  document.title = `${ROUTES[path].label} · 어딧`;
 }
 
 $("#mode-switch").addEventListener("click", (e) => {
@@ -113,7 +113,7 @@ if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol) && !new 
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   btn.prepend(icon("download", 15));
   window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; btn.hidden = false; });
-  window.addEventListener("appinstalled", () => { deferred = null; btn.hidden = true; toast("홈 화면에 SpacePilot을 설치했어요."); });
+  window.addEventListener("appinstalled", () => { deferred = null; btn.hidden = true; toast("홈 화면에 어딧을 설치했어요."); });
   if (ios && !standalone) btn.hidden = false; // iOS는 설치 창을 띄울 수 없어 방법을 알려 준다
   btn.addEventListener("click", async () => {
     if (deferred) { deferred.prompt(); await deferred.userChoice.catch(() => null); deferred = null; btn.hidden = true; return; }

@@ -13,6 +13,7 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { reducedMotion } from "./ui.js";
+import { createFurniture } from "./furniture.js";
 
 export { THREE };
 
@@ -466,29 +467,14 @@ function groundShade(w, d) {
 // ── 실사 재질: 매장 사진에서 만든 벽·바닥 사진을 모형에 입힌다 (구매자 쪽 '실사 방'과 같은 사진) ──
 const REAL = { dir: "media/rooms/", floor: { src: "floor1", size: 2.8 }, walls: { top: "side1", left: "side3" }, aspect: 2048 / 873 };
 const texLoader = new THREE.TextureLoader();
+// 사진이 도착하면 알린다 — 조작할 때만 다시 그리는 화면(구매자 상세 패널)이 한 번 더 그릴 수 있게.
+const texWaiters = new Set();
+export function onTextureReady(fn) { texWaiters.add(fn); return () => texWaiters.delete(fn); }
+const texReady = () => { for (const fn of texWaiters) fn(); };
 function photoTexture(name, onLoad) {
-  const t = texLoader.load(`${REAL.dir}${name}${quality.tier === "low" ? "_m" : ""}.webp`, onLoad);
+  const t = texLoader.load(`${REAL.dir}${name}${quality.tier === "low" ? "_m" : ""}.webp`, () => { onLoad?.(t); texReady(); });
   t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   return t;
-}
-// 원목 결: 가구 상판·선반에 입히는 옅은 나뭇결 (색은 재질 색과 곱해진다)
-let grainTex = null;
-function woodGrain() {
-  if (grainTex) return grainTex;
-  const c = document.createElement("canvas"); c.width = 256; c.height = 256;
-  const ctx = c.getContext("2d");
-  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 150; i++) {
-    const y = rnd(i, 7) * 256, a = 0.03 + rnd(i, 8) * 0.07, wob = 2 + rnd(i, 9) * 5;
-    ctx.strokeStyle = rnd(i, 10) > 0.4 ? `rgba(92,58,28,${a})` : `rgba(255,246,228,${a * 1.3})`;
-    ctx.lineWidth = 0.6 + rnd(i, 11) * 1.8;
-    ctx.beginPath();
-    for (let x = 0; x <= 256; x += 16) { const yy = y + Math.sin(x * 0.02 + i) * wob; if (x) ctx.lineTo(x, yy); else ctx.moveTo(x, yy); }
-    ctx.stroke();
-  }
-  grainTex = new THREE.CanvasTexture(c);
-  grainTex.colorSpace = THREE.SRGBColorSpace; grainTex.wrapS = grainTex.wrapT = THREE.RepeatWrapping; grainTex.repeat.set(1.5, 1.5); grainTex.anisotropy = 4;
-  return grainTex;
 }
 // 벽과 바닥이 만나는 곳의 그늘 — 사진 벽이 바닥에 붙어 보이게 한다
 let wallShadeMat = null;
@@ -507,189 +493,15 @@ function wallShade(len, depth = 1.5) {
 }
 
 const DOOR_COLORS = { entrance: PALETTE.accent, exit: PALETTE.sage };
-// 진열 상품 색 — 채도를 낮춘 리넨·모래·세이지·슬레이트. 장난감 같은 원색을 피한다.
-const PRODUCT_COLORS = ["#EDE6DA", "#D9CBB7", "#B9A894", "#A9B4A2", "#8E9AA8", "#C9B8AE", "#5B6068", "#E3D6BF"];
-const METAL = () => mat("#4A4C52", { rough: 0.5, metal: 0.35 });
-const OAK = () => { const m = mat(PALETTE.oak, { rough: 0.58 }); if (!m.map) { m.map = woodGrain(); m.needsUpdate = true; } return m; };
-const product = (i) => mat(PRODUCT_COLORS[i % PRODUCT_COLORS.length], { rough: 0.9 });
-
-// 접어 올린 옷 한 더미.
-function foldedStack(g, x, y, z, w, d, seed) {
-  const n = 2 + Math.floor(rnd(seed, 7) * 3);
-  for (let k = 0; k < n; k++) {
-    const p = rbox(w, 0.035, d, product(Math.floor(rnd(seed, k) * 8)), { r: 0.014 });
-    p.position.set(x + (rnd(seed, k + 20) - 0.5) * 0.012, y + 0.0175 + k * 0.035, z + (rnd(seed, k + 40) - 0.5) * 0.012);
-    g.add(p);
-  }
-}
+// 가구·집기는 furniture.js가 만든다 (사진 재질 + 실제 가구 형태). 렌더러와 무관한 재질·형태라 한 번만 만든다.
+let furn = null;
+const FURN = () => (furn ||= createFurniture({ mat, PALETTE, quality, WALL_HIGH, mediaDir: REAL.dir, onTexture: texReady }));
 
 function buildElement(e, { lights }) {
   const g = new THREE.Group();
   g.userData = { id: e.id, kind: e.kind };
   const { w, h } = e;
-  const seed = e.x * 3.1 + e.y * 7.7;
-  if (e.kind === "counter") {
-    const kick = box(w - 0.08, 0.08, h - 0.08, mat("#2F3238", { rough: 0.8 }));
-    kick.position.y = 0.04;
-    const base = rbox(w, 0.8, h, mat(PALETTE.white, { rough: 0.78 }), { r: 0.04, seg: 2 });
-    base.position.y = 0.48;
-    const top = rbox(w + 0.06, 0.045, h + 0.06, OAK(), { r: 0.02 });
-    top.position.y = 0.9;
-    g.add(kick, base, top);
-    const n = Math.max(2, Math.floor(w / 0.5));
-    for (let i = 0; i < n; i++) {
-      const x = -w / 2 + (i + 0.5) * (w / n), z = (rnd(seed, i) - 0.5) * Math.min(0.3, h * 0.3);
-      if (i % 3 === 1) {            // 병 두세 개
-        for (let k = 0; k < 3; k++) {
-          const ph = 0.13 + rnd(seed, i * 5 + k) * 0.09;
-          const b = cyl(0.03, ph, product(i + k + 3), { seg: 12 });
-          b.position.set(x + (k - 1) * 0.085, 0.925 + ph / 2, z + (k % 2) * 0.05);
-          g.add(b);
-        }
-      } else {                      // 상자 진열
-        const ph = 0.07 + rnd(seed, i + 9) * 0.12;
-        const p = rbox(0.22, ph, 0.16, product(i), { r: 0.015 });
-        p.position.set(x, 0.925 + ph / 2, z);
-        p.rotation.y = (rnd(seed, i + 3) - 0.5) * 0.3;
-        g.add(p);
-      }
-    }
-  } else if (e.kind === "experience") {
-    const rug = rbox(w, 0.03, h, mat("#D8CDBD", { rough: 1 }), { r: 0.012, cast: false });
-    rug.position.y = 0.015;
-    const tw = Math.min(w * 0.6, 2.2), td = Math.min(h * 0.45, 1.1);
-    const table = rbox(tw, 0.05, td, OAK(), { r: 0.022 });
-    table.position.y = 0.76;
-    g.add(rug, table);
-    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const leg = cyl(0.022, 0.72, METAL(), { seg: 10 });
-      leg.position.set(sx * (tw / 2 - 0.09), 0.375, sz * (td / 2 - 0.09));
-      g.add(leg);
-    }
-    const stools = Math.max(4, Math.round(tw / 0.55) * 2);
-    for (let i = 0; i < stools; i++) {
-      const side = i % 2 ? 1 : -1;
-      const k = Math.floor(i / 2), per = Math.ceil(stools / 2);
-      const x = -tw / 2 + ((k + 0.5) * tw) / per, z = side * (td / 2 + 0.38);
-      const seat = cyl(0.17, 0.05, mat("#EFE9DF", { rough: 0.85 }), { seg: 20 });
-      seat.position.set(x, 0.47, z);
-      const stem = cyl(0.02, 0.44, METAL(), { seg: 8 });
-      stem.position.set(x, 0.23, z);
-      const foot = cyl(0.13, 0.015, METAL(), { seg: 20 });
-      foot.position.set(x, 0.035, z);
-      g.add(seat, stem, foot);
-    }
-    const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.24, 0.2, 24, 1, true), mat("#F4EEE4", { rough: 0.7, key: "lamp-shade" }));
-    shade.material.side = THREE.DoubleSide;
-    shade.position.y = 2.1; shade.castShadow = true;
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 10), mat("#FFE9C4", { emissive: PALETTE.amber, emissiveIntensity: 1.5 }));
-    bulb.position.y = 2.04;
-    const cord = cyl(0.006, 0.55, mat(PALETTE.ink), { seg: 6, cast: false });
-    cord.position.y = 2.47;
-    g.add(shade, bulb, cord);
-    if (lights.count < 4) {
-      const pl = new THREE.PointLight(0xffc27a, 5, 5.5, 1.6);
-      pl.position.y = 1.95;
-      g.add(pl);
-      lights.count++;
-    }
-  } else if (e.kind === "photo") {
-    const r = Math.min(w, h) * 0.42;
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 48), mat("#E7DACB", { rough: 1 }));
-    disc.rotation.x = -Math.PI / 2;
-    disc.position.set(0, 0.012, h * 0.08);
-    disc.receiveShadow = true;
-    const panel = rbox(w, 2.3, 0.1, mat(PALETTE.rose, { rough: 0.95 }), { r: 0.04, seg: 2 });
-    panel.position.set(0, 1.15, -h / 2 + 0.05);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.035, 12, 56), mat("#FFE6BD", { emissive: PALETTE.amber, emissiveIntensity: 1.6 }));
-    ring.position.set(0, 1.35, -h / 2 + 0.13);
-    const stand = cyl(0.015, 1.3, METAL(), { seg: 8 });
-    stand.position.set(w * 0.3, 0.65, h * 0.25);
-    const head = rbox(0.18, 0.12, 0.1, mat(PALETTE.ink), { r: 0.02 });
-    head.position.set(w * 0.3, 1.34, h * 0.25);
-    g.add(disc, panel, ring, stand, head);
-  } else if (e.kind === "rack") {
-    const long = Math.max(w, h), along = w >= h;   // 봉은 긴 쪽 방향
-    const metal = METAL();
-    for (const sgn of [-1, 1]) {
-      const post = cyl(0.016, 1.55, metal, { seg: 10 });
-      const foot = rbox(0.04, 0.025, Math.min(0.5, Math.min(w, h)), metal, { r: 0.01 });
-      const off = sgn * (long / 2 - 0.05);
-      post.position.set(along ? off : 0, 0.78, along ? 0 : off);
-      foot.position.set(along ? off : 0, 0.0125, along ? 0 : off);
-      if (!along) foot.rotation.y = Math.PI / 2;
-      g.add(post, foot);
-    }
-    const bar = cyl(0.014, long, metal, { seg: 10 });
-    bar.rotation.z = Math.PI / 2;
-    if (!along) bar.rotation.y = Math.PI / 2;
-    bar.position.y = 1.54;
-    g.add(bar);
-    // 옷: 어깨가 둥근 얇은 판. 길이·색을 조금씩 달리한다.
-    const n = Math.max(3, Math.floor(long / 0.11));
-    for (let i = 0; i < n; i++) {
-      const t = -long / 2 + 0.14 + (i * (long - 0.28)) / Math.max(1, n - 1);
-      const len = 0.62 + rnd(seed, i) * 0.42;
-      const cloth = rbox(along ? 0.045 : 0.4, len, along ? 0.4 : 0.045, product(Math.floor(rnd(seed, i + 50) * 8)), { r: 0.02 });
-      cloth.position.set(along ? t : 0, 1.47 - len / 2, along ? 0 : t);
-      g.add(cloth);
-    }
-  } else if (e.kind === "table") {
-    const top = rbox(w, 0.045, h, OAK(), { r: 0.02 });
-    top.position.y = 0.72;
-    g.add(top);
-    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const leg = cyl(0.02, 0.7, METAL(), { seg: 10 });
-      leg.position.set(sx * (w / 2 - 0.08), 0.35, sz * (h / 2 - 0.08));
-      g.add(leg);
-    }
-    const cols = Math.max(2, Math.floor(w / 0.42)), rws = Math.max(1, Math.floor(h / 0.42));
-    for (let i = 0; i < cols; i++) for (let j = 0; j < rws; j++) {
-      foldedStack(g, -w / 2 + (i + 0.5) * (w / cols), 0.7425, -h / 2 + (j + 0.5) * (h / rws), Math.min(0.28, (w / cols) * 0.74), Math.min(0.22, (h / rws) * 0.7), seed + i * 13 + j * 31);
-    }
-  } else if (e.kind === "shelf") {
-    const height = 1.9;
-    const along = w >= h, long = Math.max(w, h), depth = Math.min(w, h);
-    const metal = METAL();
-    // 가는 철제 프레임 + 원목 선반
-    for (const sgn of [-1, 1]) for (const dz of [-1, 1]) {
-      const post = cyl(0.014, height, metal, { seg: 8 });
-      const a = sgn * (long / 2 - 0.02), b = dz * (depth / 2 - 0.02);
-      post.position.set(along ? a : b, height / 2, along ? b : a);
-      g.add(post);
-    }
-    for (let k = 0; k < 4; k++) {
-      const y = 0.1 + k * 0.58;
-      const board = rbox(along ? long : depth, 0.028, along ? depth : long, OAK(), { r: 0.01 });
-      board.position.y = y;
-      g.add(board);
-      if (k === 3) continue;
-      const n = Math.max(2, Math.floor(long / 0.3));
-      for (let i = 0; i < n; i++) {
-        const t = -long / 2 + (i + 0.5) * (long / n);
-        const s2 = seed + i * 3 + k * 17;
-        if (rnd(s2, 1) < 0.18) continue;                       // 군데군데 비워 둔다
-        const ph = 0.14 + rnd(s2, 2) * 0.22;
-        const pw = 0.14 + rnd(s2, 3) * 0.08;
-        const p = rbox(along ? pw : depth * 0.62, ph, along ? depth * 0.62 : pw, product(Math.floor(rnd(s2, 4) * 8)), { r: 0.015 });
-        p.position.set(along ? t : 0, y + 0.014 + ph / 2, along ? 0 : t);
-        g.add(p);
-      }
-    }
-  } else if (e.kind === "fixture") {
-    const small = w * h < 1.2;
-    const height = small ? WALL_HIGH : 2.35;
-    const b = rbox(w, height, h, mat(small ? PALETTE.concrete : "#E6E0D6", { rough: 0.95 }), { r: small ? 0.02 : 0.03 });
-    b.position.y = height / 2;
-    g.add(b);
-    if (!small) {
-      const door = box(Math.min(0.9, w * 0.5), 2.0, 0.02, mat("#D3CBBE"), { cast: false });
-      door.position.set(0, 1.0, h / 2 + 0.011);
-      const knob = cyl(0.012, 0.14, METAL(), { seg: 8, cast: false });
-      knob.position.set(Math.min(0.9, w * 0.5) / 2 - 0.09, 1.0, h / 2 + 0.03);
-      g.add(door, knob);
-    }
-  } else if (e.kind === "entrance" || e.kind === "exit") {
+  if (e.kind === "entrance" || e.kind === "exit") {
     const color = DOOR_COLORS[e.kind];
     const matPlane = new THREE.Mesh(new THREE.PlaneGeometry(w, 1.1), new THREE.MeshStandardMaterial({ map: textTexture(e.kind === "entrance" ? "입구  IN" : "출구  OUT", { bg: color, w: 512, h: 236, radius: 26 }), roughness: 1, transparent: true }));
     matPlane.rotation.x = -Math.PI / 2;
@@ -697,9 +509,9 @@ function buildElement(e, { lights }) {
     matPlane.receiveShadow = true;
     matPlane.userData.doorMat = true;
     g.add(matPlane);
-  }
+  } else FURN().fill(g, e, { lights });
   // 요소 하나를 재질별로 합쳐 그리기 횟수를 줄인다 (고를 때 쓰는 elementId는 그대로 남는다).
-  if (g.children.length > 3) mergeStatic(g);
+  if (e.kind !== "entrance" && e.kind !== "exit") mergeStatic(g);
   if (e.kind !== "entrance" && e.kind !== "exit") g.add(groundShade(w, h));
   g.traverse((o) => { if (o.isMesh) o.userData.elementId = e.id; });
   return g;
@@ -726,7 +538,7 @@ function windowUnit() {
 function addWalls(group, layout, { real = false } = {}) {
   const { width: W, height: H } = layout;
   const photoMats = {};
-  const photoMat = (side) => (photoMats[side] ||= (() => { const t = photoTexture(REAL.walls[side]); t.wrapS = THREE.MirroredRepeatWrapping; const m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.92 }); m.envMapIntensity = 0.25; return m; })());
+  const photoMat = (side) => (photoMats[side] ||= (() => { const m = new THREE.MeshStandardMaterial({ color: PALETTE.wall, roughness: 0.92 }); m.envMapIntensity = 0.25; const t = photoTexture(REAL.walls[side], () => { m.map = t; m.color.set("#FFFFFF"); m.needsUpdate = true; }); t.wrapS = THREE.MirroredRepeatWrapping; return m; })());
   const doors = layout.elements.filter((e) => e.kind === "entrance" || e.kind === "exit");
   const wallMat = mat(PALETTE.wall, { rough: 0.94 });
   const capMat = mat(PALETTE.wallTop, { rough: 0.9 });
@@ -826,31 +638,12 @@ function addWalls(group, layout, { real = false } = {}) {
 
 // 빈 구석에 놓는 화분 — 가구와 겹치지 않을 때만.
 function plant(seed) {
-  const g = new THREE.Group();
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.14, 0.36, 20), mat("#E9E3D9", { rough: 0.85 }));
-  pot.position.y = 0.18; pot.castShadow = true; pot.receiveShadow = true;
-  const soil = cyl(0.17, 0.02, mat("#4A4038", { rough: 1 }), { seg: 20, cast: false });
-  soil.position.y = 0.35;
-  g.add(pot, soil);
-  const leafA = mat("#6F8F76", { rough: 0.9 }), leafB = mat("#86A58B", { rough: 0.9 });
-  for (let i = 0; i < 7; i++) {
-    const a = (i / 7) * Math.PI * 2 + rnd(seed, i), r = 0.1 + rnd(seed, i + 9) * 0.16;
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.15 + rnd(seed, i + 3) * 0.09, 12, 9), i % 2 ? leafA : leafB);
-    leaf.scale.set(0.8, 1.25, 0.8);
-    leaf.position.set(Math.cos(a) * r, 0.62 + rnd(seed, i + 5) * 0.62, Math.sin(a) * r);
-    leaf.castShadow = true;
-    g.add(leaf);
-  }
-  const trunk = cyl(0.018, 0.5, mat("#6B5B4B", { rough: 0.9 }), { seg: 6 });
-  trunk.position.y = 0.58;
-  g.add(trunk);
+  const g = FURN().floorPlant(seed);
   mergeStatic(g);
   g.add(groundShade(0.3, 0.3));
   return g;
 }
 
-// layout 좌표(m, 좌상단 원점) → 월드 좌표. 장면 중심을 공간 중심에 맞춘다.
-// bare: 받침·낮은 벽·화분 없이 바닥과 가구만 (실사 방 껍데기 안에 넣을 때)
 export function buildStore(layout, { floorImage, bare = false, look = "real" } = {}) {
   const real = look === "real" && !bare; // 실사: 바닥·벽에 매장 사진을 입힌다. "model"이면 예전의 흰 모형
   const { width: W, height: H } = layout;

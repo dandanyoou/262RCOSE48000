@@ -328,7 +328,7 @@ def create_app(database_uri=None, instance_path=None):
         except (LayoutImportError, ValueError, KeyError, TypeError) as e:
             return jsonify({"error": f"배치를 읽지 못했습니다: {e}"}), 400
 
-        venue_name = str(backend.get("venue", {}).get("name") or design.get("venueName") or "SpacePilot 프로젝트")[:200]
+        venue_name = str(backend.get("venue", {}).get("name") or design.get("venueName") or "어딧 프로젝트")[:200]
         layout_name = str(design.get("name") or f"{slot}안")[:200]
 
         layout = _slot_layout(slot)

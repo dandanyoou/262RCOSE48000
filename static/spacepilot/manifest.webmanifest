@@ -1,6 +1,6 @@
 {
-  "name": "SpacePilot — 성수 팝업 탐색",
-  "short_name": "SpacePilot",
+  "name": "어딧 AUDIT — 성수 팝업 탐색",
+  "short_name": "어딧",
   "description": "성수 팝업을 하늘에서 내려다보고, 거리를 걸어 매장 안까지 들어가 보는 팝업 탐색 앱",
   "lang": "ko",
   "start_url": "./index.html?app=1#/buyer",
