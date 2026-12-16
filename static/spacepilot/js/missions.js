@@ -3,6 +3,8 @@
 // 미션 문구·리워드는 전부 데모다. 연결 지점: 판매자가 등록한 이벤트(GET /popups/{id}/event)와
 // 현장 인증(구역 QR·AR 마커 스캔 → POST /popups/{id}/missions/{zone}/verify).
 
+import { store, persistBuyer, emit } from "./store.js";
+
 // 미션 유형. verify는 현장에서 인증하는 방법.
 export const MISSION_TYPES = {
   find: { label: "찾기", icon: "search", verify: "AR 마커 스캔" },
@@ -106,4 +108,19 @@ export function popupEvent(p, layout) {
   }
   cache.set(p.id, event);
   return event;
+}
+
+// 이 브라우저에 저장된 진행 상태. 지금 이벤트에 없는 구역 id는 버린다.
+export function missionsDone(p, event) {
+  const ids = new Set((event?.missions || []).map((m) => m.id));
+  return new Set((store.buyer.missions[p.id] || []).filter((id) => ids.has(id)));
+}
+// 미션 하나를 완료(또는 취소)로 바꾸고 저장한다. 바뀐 뒤의 완료 집합을 돌려준다.
+export function markMission(p, event, id, ok = true) {
+  const next = missionsDone(p, event);
+  if (ok) next.add(id); else next.delete(id);
+  store.buyer.missions[p.id] = [...next];
+  persistBuyer();
+  emit("missions", p.id);
+  return next;
 }

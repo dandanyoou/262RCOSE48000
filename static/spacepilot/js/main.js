@@ -1,7 +1,7 @@
 // 앱 셸 — 해시 라우팅(#/seller/..., #/buyer/...)과 판매자/구매자 모드 전환.
 // 각 화면 모듈은 mount(root, params) → unmount 함수를 내보낸다.
 
-import { $, $$, h, icon, storage } from "./ui.js";
+import { $, $$, h, icon, storage, toast } from "./ui.js";
 import { hydrate, on, store } from "./store.js";
 import { initTour } from "./tour.js";
 
@@ -46,6 +46,7 @@ function renderNav(route) {
   $("#brand").setAttribute("href", `#/${mode}`);
 }
 
+let shownPath = null;
 async function route() {
   const { path, params } = parse();
   const my = ++token;
@@ -57,8 +58,12 @@ async function route() {
   try { unmount?.(); } catch (e) { console.error(e); }
   unmount = null;
   main.replaceChildren();
+  // 다른 화면으로 넘어갈 때만 맨 위로 올리고 부드럽게 나타낸다(같은 화면에서 선택만 바뀔 때는 그대로).
+  const moved = path !== shownPath;
+  shownPath = path;
   const page = h("div", { class: `page page-${path.replace("/", "-")}` });
   main.append(page);
+  if (moved) window.scrollTo(0, 0);
   unmount = mod.mount(page, params) || null;
   document.title = `${ROUTES[path].label} · SpacePilot`;
 }
@@ -93,3 +98,25 @@ renderSync();
 
 window.addEventListener("hashchange", route);
 hydrate().catch((e) => console.error(e)).finally(() => { route(); initTour($("#tour-btn")); });
+
+// ── 앱(설치형) ──
+// 홈 화면에 설치하면 주소창 없이 앱처럼 열린다. 설치할 수 있는 브라우저에서만 버튼을 보인다.
+// 홈 화면에 설치해 열었거나, 네이티브 앱(SpacePilotApp)의 웹 화면 안에서 열렸을 때
+const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true || /SpacePilotApp\//.test(navigator.userAgent);
+document.documentElement.dataset.app = standalone ? "installed" : "web";
+if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol) && !new URLSearchParams(location.search).has("nosw")) {
+  window.addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch((err) => console.warn("앱 설치 준비에 실패했어요", err)); });
+}
+{
+  const btn = $("#install-btn");
+  let deferred = null;
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  btn.prepend(icon("download", 15));
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; btn.hidden = false; });
+  window.addEventListener("appinstalled", () => { deferred = null; btn.hidden = true; toast("홈 화면에 SpacePilot을 설치했어요."); });
+  if (ios && !standalone) btn.hidden = false; // iOS는 설치 창을 띄울 수 없어 방법을 알려 준다
+  btn.addEventListener("click", async () => {
+    if (deferred) { deferred.prompt(); await deferred.userChoice.catch(() => null); deferred = null; btn.hidden = true; return; }
+    toast("Safari 아래의 공유 버튼을 누르고 ‘홈 화면에 추가’를 고르면 앱으로 설치돼요.", { duration: 6000 });
+  });
+}

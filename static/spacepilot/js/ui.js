@@ -55,6 +55,8 @@ const ICONS = {
   map: '<path d="m4 6.5 5-2 6 2 5-2v13l-5 2-6-2-5 2z"/><path d="M9 4.5v13M15 6.5v13"/>',
   sun: '<circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M6 18l1.4-1.4M16.6 7.4 18 6"/>',
   moon: '<path d="M18.5 14.5A7 7 0 0 1 9.5 5.5a7 7 0 1 0 9 9z"/>',
+  sunrise: '<path d="M4 18.5h16M7.2 15.5a4.8 4.8 0 0 1 9.6 0M12 4v4.5M9.6 6.2 12 4l2.4 2.2M4.6 11.2l1.5 1.2M19.4 11.2l-1.5 1.2"/>',
+  sunset: '<path d="M4 18.5h16M7.2 15.5a4.8 4.8 0 0 1 9.6 0M12 8.5V4M9.6 6.3 12 8.5l2.4-2.2M4.6 11.2l1.5 1.2M19.4 11.2l-1.5 1.2"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m15.5 15.5 4 4"/>',
   calendar: '<rect x="4.5" y="5.5" width="15" height="14" rx="2"/><path d="M4.5 10h15M9 3.5v4M15 3.5v4"/>',
   bookmark: '<path d="M7 4.5h10v15l-5-3.5-5 3.5z"/>',
@@ -126,6 +128,24 @@ export function toast(message, { tone = "default", action, duration = 3200 } = {
   const dismiss = () => { t.classList.remove("in"); setTimeout(() => t.remove(), reducedMotion() ? 0 : 220); };
   setTimeout(dismiss, duration);
   return dismiss;
+}
+
+// 글을 클립보드에 넣고 토스트로 알린다. (보안 컨텍스트가 아니면 execCommand로 대신한다)
+export async function copyText(text, okMessage = "복사했어요") {
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); ok = true; }
+  } catch { /* 권한 없음 → 아래 방법으로 */ }
+  if (!ok) {
+    const ta = h("textarea", { readonly: "", "aria-hidden": "true", style: { position: "fixed", top: "0", left: "0", opacity: "0" } });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+  }
+  toast(ok ? okMessage : "복사하지 못했어요. 브라우저에서 복사를 허용해 주세요", { tone: ok ? "success" : "danger" });
+  return ok;
 }
 
 // ── 모달 / 사이드 패널 ──

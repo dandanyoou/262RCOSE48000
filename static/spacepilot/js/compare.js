@@ -1,7 +1,7 @@
 // 배치 비교 — A안과 B안을 같은 설정·같은 시점·같은 카메라로 나란히 본다.
 // 추천은 점수가 아니라 시뮬레이션 수치 차이에서 바로 나오는 변화 설명으로만 보여준다.
 
-import { h, icon, badge, fmtDur, fmtClock, fmtNum, reducedMotion } from "./ui.js";
+import { h, icon, badge, copyText, fmtDur, fmtClock, fmtNum, reducedMotion } from "./ui.js";
 import { store, settingsKey, resultStatus, on, runServerSim } from "./store.js";
 import { serverResultSection } from "./serverpanel.js";
 import { api } from "./api.js";
@@ -20,6 +20,8 @@ const levelChip = (d) => {
 };
 const pct = (v) => `${Math.round(v * 100)}%`;
 const short = (id) => `${id}안`;
+const fmtScore = (v) => (Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1));
+const ZONE_TOP = 6; // 구역별 방문 비율은 차이가 큰 곳부터 이만큼만 먼저 보여 준다
 
 // 두 결과의 수치 차이로 추천과 이유를 만든다. 차이가 작으면 추천하지 않는다.
 export function recommend(ra, rb) {
@@ -82,6 +84,7 @@ export function mount(root, params = {}) {
   let t = 0;
   let playing = false;
   let raf = 0;
+  let zonesAll = false; // 구역별 방문 비율 전체 펼침
   const views = {};
   const cleanups = [];
 
@@ -94,6 +97,29 @@ export function mount(root, params = {}) {
     if (syncCams) copyCam(views.A, views.B);
   } }, h("span", { class: "chip-check" }, icon("check", 14)), "카메라 함께 움직이기");
 
+  // 광고주에게 그대로 보낼 수 있는 글 요약 — 화면에 있는 수치만 쓴다.
+  function summaryText() {
+    const ra = views.A.result, rb = views.B.result;
+    if (!ra?.ok || !rb?.ok) return null;
+    const A = ra.summary, B = rb.summary;
+    const rec = recommend(ra, rb);
+    const lines = [
+      `[${PROJECT.name}] 배치안 비교 요약`,
+      `조건: 방문자 ${fmtNum(S.settings.visitors)}명 · ${arrivalLabel} · ${S.settings.durationMin}분`,
+    ];
+    if (rec.pick) {
+      lines.push(`추천: ${short(rec.pick)} (${S.layouts[rec.pick].name})`);
+      for (const g of rec.gains) lines.push(`- ${g.title} (${g.detail})`);
+      for (const c of rec.costs) lines.push(`- 함께 생기는 변화: ${c.title} (${c.detail})`);
+    } else {
+      lines.push("결과: 두 배치안의 차이가 크지 않아요. 운영하기 편한 쪽을 고르셔도 됩니다.");
+    }
+    lines.push(`주요 수치 (A안 → B안): 입구 주변 최대 혼잡 ${fmtD(A.entrancePeak)} → ${fmtD(B.entrancePeak)}명/㎡ · 최대 동시 체류 ${fmtNum(A.peakInside)} → ${fmtNum(B.peakInside)}명 · 평균 체류 ${fmtDur(A.avgStay)} → ${fmtDur(B.avgStay)} · 대기 포기 ${fmtNum(A.totalAbandon)} → ${fmtNum(B.totalAbandon)}회`);
+    lines.push("※ 실측이 아닌 시뮬레이션 예상치입니다. 절대 수치보다 두 배치안의 차이로 봐 주세요.");
+    return lines.join("\n");
+  }
+  const copyBtn = h("button", { class: "btn btn-secondary btn-sm", disabled: true, onclick: () => { const t = summaryText(); if (t) copyText(t, "요약을 복사했어요"); } }, icon("copy", 15), "광고주에게 보낼 요약 복사");
+
   const head = h("header", { class: "cmp-head" },
     h("div", {},
       h("p", { class: "t-overline" }, `${PROJECT.name} · 배치 비교`),
@@ -105,7 +131,7 @@ export function mount(root, params = {}) {
         staleBadge, rerunBtn,
       ),
     ),
-    h("div", { class: "cmp-head-actions" }, syncChip),
+    h("div", { class: "cmp-head-actions" }, copyBtn, syncChip),
   );
 
   // ── 공유 타임라인 ──
@@ -126,7 +152,7 @@ export function mount(root, params = {}) {
   const recoPanel = h("section", { class: "cmp-reco panel", "aria-live": "polite" });
   const metricsPanel = h("section", { class: "cmp-metrics panel" });
   const serverPanel = h("section", { class: "cmp-server panel", hidden: !api.online });
-  root.append(h("div", { class: "cmp" }, head, grid, timebar, h("div", { class: "cmp-body" }, recoPanel, metricsPanel), serverPanel));
+  root.append(h("div", { class: "cmp" }, head, grid, timebar, h("div", { class: "cmp-body" }, h("div", { class: "cmp-col" }, recoPanel, serverPanel), metricsPanel)));
 
   function renderServer() {
     if (!api.online) return;
@@ -134,13 +160,18 @@ export function mount(root, params = {}) {
     const both = ra?.status === "done" && rb?.status === "done";
     serverPanel.replaceChildren(...[
       h("div", { class: "section-head" },
-        h("h2", { class: "t-h3" }, "서버 엔진으로 비교 (DB 기록)"),
-        both ? h("a", { class: "btn btn-ghost btn-sm", href: `/compare?a=${ra.simrunId}&b=${rb.simrunId}`, target: "_blank", rel: "noopener" }, "히트맵으로 자세히 비교", icon("arrow-right", 14)) : null,
+        h("h2", { class: "t-h3" }, "정밀 계산으로 다시 확인"),
+        both ? h("a", { class: "btn btn-ghost btn-sm", href: `/compare?a=${ra.simrunId}&b=${rb.simrunId}`, target: "_blank", rel: "noopener" }, "혼잡 지도로 자세히 비교", icon("arrow-right", 14)) : null,
       ),
       both ? h("p", { class: "t-small" }, (() => {
         const a = ra.result.overall_congestion_score, b = rb.result.overall_congestion_score;
-        return a === b ? "두 배치안의 전체 혼잡도 점수가 같아요." : `서버 엔진 기준 ${a < b ? "A" : "B"}안이 덜 붐벼요 (점수가 낮을수록 여유).`;
-      })()) : null,
+        if (a === b) return `정밀 계산에서는 두 배치안의 혼잡도 점수가 같아요 (${fmtScore(a)}점).`;
+        const better = a < b ? "A" : "B";
+        // 위 추천(움직임 시뮬레이션)과 결론이 다르면 그 사실을 숨기지 않고 알린다
+        const va = views.A?.result, vb = views.B?.result;
+        const pick = va?.ok && vb?.ok ? recommend(va, vb).pick : null;
+        return `정밀 계산에서는 ${better}안이 덜 붐벼요 (혼잡도 ${fmtScore(a)}점 대 ${fmtScore(b)}점, 낮을수록 여유).${pick && pick !== better ? " 위 추천과 결론이 달라요. 계산 방식이 서로 달라 생기는 차이라, 점수 차이가 작으면 위 추천의 근거를 먼저 봐 주세요." : ""}`;
+      })()) : h("p", { class: "t-small" }, "같은 배치를 다른 계산 방식으로 한 번 더 확인한 결과예요."),
       h("div", { class: "cmp-server-cols" }, ...IDS.map((id) => h("div", {}, h("p", { class: "t-overline" }, `${id}안`), serverResultSection(id, { compact: true })))),
     ].filter(Boolean)); // replaceChildren은 null을 "null" 글자로 넣는다
   }
@@ -161,7 +192,7 @@ export function mount(root, params = {}) {
       h("div", { class: "cmp-stage-wrap" }, stageEl, overlay),
     );
     grid.append(card);
-    const view = storeView(layout.width, layout.height, { aspect: 1.5 });
+    const view = storeView(layout.width, layout.height, { aspect: 1.5, fit: 0.74 });
     const stage = createStage(stageEl, { position: view.position, target: view.target, minDistance: view.distance * 0.45, maxDistance: view.distance * 1.6, maxPolar: 1.25 });
     addStudioLights(stage.scene, Math.max(layout.width, layout.height));
     const model = buildStore(layout, { floorImage: S.floorImages[id]?.url });
@@ -335,6 +366,8 @@ export function mount(root, params = {}) {
   // ── 추천·지표 패널 ──
   function renderPanels() {
     const ra = views.A.result, rb = views.B.result;
+    copyBtn.disabled = !(ra?.ok && rb?.ok);
+    renderServer(); // 추천과 정밀 계산의 결론이 다른지 다시 본다
     for (const id of IDS) { views[id].card.classList.remove("is-reco"); views[id].recoBadge.hidden = true; }
     if (!ra || !rb) {
       recoPanel.replaceChildren(h("div", { class: "cmp-loading" }, h("div", { class: "skeleton", style: { height: "18px", width: "60%" } }), h("div", { class: "skeleton", style: { height: "12px", width: "90%" } }), h("div", { class: "skeleton", style: { height: "12px", width: "75%" } })));
@@ -369,7 +402,7 @@ export function mount(root, params = {}) {
         icon(good ? "check-circle" : "info", 17),
         h("div", {}, h("p", { class: "cmp-reason-title" }, h("span", { class: "sr-only" }, good ? "좋아지는 점: " : "감수할 점: "), it.title), h("p", { class: "t-small num" }, it.detail)),
       );
-      recoPanel.replaceChildren(
+      recoPanel.replaceChildren(...[
         h("p", { class: "t-overline" }, "추천 배치안"),
         h("h2", { class: "t-h2 cmp-reco-title" }, h("span", { class: `cmp-tag cmp-tag-${rec.pick}` }, rec.pick), S.layouts[rec.pick].name),
         h("p", { class: "t-body cmp-reco-lead" }, `${short(rec.other)}과 비교했을 때 이런 변화가 예상돼요.`),
@@ -380,7 +413,7 @@ export function mount(root, params = {}) {
           h("a", { class: "btn btn-secondary", href: `#/seller?layout=${rec.pick}` }, icon("play", 14), "대시보드에서 재생"),
         ),
         caveat,
-      );
+      ].filter(Boolean)); // replaceChildren은 null을 "null" 글자로 넣는다
     }
     renderMetrics(ra, rb, rec.pick);
   }
@@ -410,25 +443,34 @@ export function mount(root, params = {}) {
       h("tbody", {}, ...rows.map((r) => h("tr", {}, h("th", { scope: "row" }, r.label, r.hint ? h("span", { class: "t-tiny cmp-hint" }, r.hint) : null), cell(r, "A"), cell(r, "B")))),
     );
 
-    const labels = [...new Set([...A.zones, ...B.zones].map((z) => z.label))];
     const maxRatio = Math.max(0.01, ...A.zones.map((z) => z.visitRatio), ...B.zones.map((z) => z.visitRatio));
+    // 차이가 큰 구역부터 — 한쪽에만 있는 구역이 맨 앞에 온다
+    const zones = [...new Set([...A.zones, ...B.zones].map((z) => z.label))].map((label) => {
+      const za = A.zones.find((z) => z.label === label), zb = B.zones.find((z) => z.label === label);
+      return { label, za, zb, diff: Math.abs((za?.visitRatio || 0) - (zb?.visitRatio || 0)) };
+    }).sort((x, y) => y.diff - x.diff);
     const bar = (id, z) => h("div", { class: `cmp-bar cmp-bar-${id}` },
       h("span", { class: "cmp-bar-id" }, id),
       h("span", { class: "cmp-bar-track" }, h("span", { class: "cmp-bar-fill", style: { width: `${z ? (z.visitRatio / maxRatio) * 100 : 0}%` } })),
       h("span", { class: "cmp-bar-val num" }, z ? pct(z.visitRatio) : "없음"),
     );
+    const shown = zonesAll ? zones : zones.slice(0, ZONE_TOP);
     const zoneList = h("div", { class: "cmp-zones" },
-      ...labels.map((l) => {
-        const za = A.zones.find((z) => z.label === l), zb = B.zones.find((z) => z.label === l);
-        return h("div", { class: "cmp-zone" }, h("p", { class: "cmp-zone-label" }, l), bar("A", za), bar("B", zb));
-      }),
+      ...shown.map((z) => h("div", { class: "cmp-zone" },
+        h("p", { class: "cmp-zone-label" }, h("span", {}, z.label), z.za && z.zb ? h("span", { class: `num cmp-zone-diff${z.diff >= 0.03 ? " is-big" : ""}` }, z.diff < 0.005 ? "같음" : `${z.zb.visitRatio > z.za.visitRatio ? "B" : "A"}안 +${Math.round(z.diff * 100)}%p`) : null),
+        bar("A", z.za), bar("B", z.zb))),
     );
-    metricsPanel.replaceChildren(
+    const more = zones.length > ZONE_TOP
+      ? h("button", { type: "button", class: "btn btn-ghost btn-sm cmp-zone-more", "aria-expanded": String(zonesAll), onclick: () => { zonesAll = !zonesAll; renderMetrics(ra, rb, pick); } },
+        icon("chevron-down", 14, zonesAll ? "is-flipped" : ""), zonesAll ? `차이 큰 ${ZONE_TOP}곳만 보기` : `전체 ${zones.length}곳 보기`)
+      : null;
+    metricsPanel.replaceChildren(...[
       h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "지표 비교"), badge("시뮬레이션 예상치", "outline")),
       table,
-      h("div", { class: "section-head cmp-zone-head" }, h("h3", { class: "t-h3" }, "구역별 방문 비율"), h("span", { class: "t-tiny" }, "전체 방문자 중 그 구역에 머문 사람의 비율")),
+      h("div", { class: "section-head cmp-zone-head" }, h("h3", { class: "t-h3" }, "구역별 방문 비율"), h("span", { class: "t-tiny" }, zonesAll || zones.length <= ZONE_TOP ? "전체 방문자 중 그 구역에 머문 비율 · 차이 큰 순" : `A·B 차이가 큰 ${ZONE_TOP}곳 · 전체 방문자 중 머문 비율`)),
       zoneList,
-    );
+      more,
+    ].filter(Boolean));
   }
 
   // 다른 화면에서 배치가 바뀌면(편집기) 오래된 결과임을 표시

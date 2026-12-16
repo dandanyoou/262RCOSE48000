@@ -1,0 +1,23 @@
+{
+  "name": "SpacePilot — 성수 팝업 탐색",
+  "short_name": "SpacePilot",
+  "description": "성수 팝업을 하늘에서 내려다보고, 거리를 걸어 매장 안까지 들어가 보는 팝업 탐색 앱",
+  "lang": "ko",
+  "start_url": "./index.html?app=1#/buyer",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f3ef",
+  "theme_color": "#f5f3ef",
+  "categories": ["lifestyle", "shopping", "navigation"],
+  "icons": [
+    { "src": "media/app/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "media/app/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "media/app/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "팝업 탐색", "url": "./index.html?app=1#/buyer", "icons": [{ "src": "media/app/icon-192.png", "sizes": "192x192" }] },
+    { "name": "요즘 뜨는", "url": "./index.html?app=1#/buyer/trending", "icons": [{ "src": "media/app/icon-192.png", "sizes": "192x192" }] },
+    { "name": "인기 순위", "url": "./index.html?app=1#/buyer/ranking", "icons": [{ "src": "media/app/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

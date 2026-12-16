@@ -1,0 +1,17 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>seongsu walk preview</title>
+<link rel="stylesheet" href="css/app.css"><link rel="stylesheet" href="css/buyer.css">
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<style>html,body{margin:0;height:100%}#s{position:fixed;inset:0}</style></head>
+<body><div id="s"></div>
+<script type="module">
+import { createSeongsuWalk } from "./js/seongsuwalk.js";
+import { SEONGSU } from "./js/seongsudata.js";
+import { STREET_FACADES, STREET_GROUND } from "./js/streetdata.js";
+const w = createSeongsuWalk(document.getElementById("s"), { data: SEONGSU, ground: STREET_GROUND,
+  facades: STREET_FACADES.map((f, i) => ({ ...f, name: "팝업 " + f.id, sub: "POP-UP", color: ["#3d5a4c", "#d98a5f", "#5a6fa8"][i % 3] })), onEnter: (id) => console.log("enter", id) });
+w.start(); window.__w = w;
+const q = new URLSearchParams(location.search);
+if (q.get("at")) { const a = q.get("at").split(",").map(Number); w.place(a[0], a[1], a[2] || 0); }
+if (q.get("land")) w.landAt(q.get("land"));
+if (q.get("time")) w.setTimeOfDay(q.get("time"), true);
+</script></body></html>

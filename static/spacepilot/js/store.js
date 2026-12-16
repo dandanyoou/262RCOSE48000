@@ -35,10 +35,19 @@ export const store = {
     interests: new Set(storage.get("interests", ["뷰티·향", "라이프스타일"])),
     myReviews: storage.get("myReviews", {}), // popupId → review
     missions: storage.get("missions", {}), // popupId → 인증한 구역 id 목록 (방문 미션 이벤트)
+    hunt: storage.get("hunt", []), // 거리 보물찾기에서 찾은 보물 id 목록
     timeOfDay: "day",
-    view: "mini", // "mini" | "map"
+    view: "mini", // "mini"(하늘에서 보기) | "walk"(거리 걷기) | "map"
+    worldStyle: storage.get("worldStyle", "real"), // 하늘에서 보기의 모습: "real"(실사 스크롤월드) | "mini"(3D 모형)
   },
 };
+
+const imageLoads = (url) => new Promise((done) => {
+  const im = new Image(), t = setTimeout(() => done(true), 4000);
+  im.onload = () => { clearTimeout(t); done(true); };
+  im.onerror = () => { clearTimeout(t); done(false); };
+  im.src = url;
+});
 
 export function emit(topic, payload) {
   for (const fn of listeners) fn(topic, payload);
@@ -71,6 +80,8 @@ export function persistBuyer() {
   storage.set("interests", [...b.interests]);
   storage.set("myReviews", b.myReviews);
   storage.set("missions", b.missions);
+  storage.set("hunt", b.hunt);
+  storage.set("worldStyle", b.worldStyle);
 }
 
 // ── 서버 연결 ──────────────────────────────────────────────────────────
@@ -93,7 +104,8 @@ export async function hydrate() {
       S.layouts[slot] = { ...S.layouts[slot], ...row.design, id: slot, updatedAt: Date.parse(row.updated_at) || Date.now() };
       S.serverId[slot] = row.server_id;
       S.serverVersion[slot] = row.version;
-      if (row.floor_image_url) S.floorImages[slot] = { url: row.floor_image_url, name: row.floor_image_url.split("/").pop().replace(/^[0-9a-f]{32}_/, ""), w: 0, h: 0, server: true };
+      // 서버에 기록은 있는데 파일이 사라진 도면은 깨진 그림으로 보이지 않게 건너뛴다
+      if (row.floor_image_url && await imageLoads(row.floor_image_url)) S.floorImages[slot] = { url: row.floor_image_url, name: row.floor_image_url.split("/").pop().replace(/^[0-9a-f]{32}_/, ""), w: 0, h: 0, server: true };
     } else {
       await saveNow(slot);
     }

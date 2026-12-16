@@ -26,6 +26,7 @@ const ZONE_STYLE = {
   dead: { fill: "#EEEBE5", stroke: "#6B6F77", tone: "neutral" },
 };
 const HEAT = ["#b9dccf", "#e9d27c", "#e48f5b", "#b8405e"];
+const ZONE_ORDER = ["golden", "pass", "destination", "dead"];
 const ROLE_OPTIONS = [["hero", "주력·신상품"], ["impulse", "충동구매·프로모션"], ["experience", "체험·고관여 상품"], ["destination", "목적 구매 상품"]];
 const pct = (v) => `${Math.round(v * 100)}%`;
 
@@ -41,6 +42,7 @@ function planSvg(L, { pad = 0.6, labels = true, styleOf = () => null } = {}) {
   const svg = s("svg", { class: "ins-plan", viewBox: `${-pad} ${-pad} ${L.width + pad * 2} ${L.height + pad * 2}`, role: "img", "aria-label": `${L.width} × ${L.height}m 배치 도면` });
   const under = s("g"), over = s("g");
   const els = s("g");
+  const nodes = new Map(); // 요소 id → <g> (목록과 서로 강조할 때 쓴다)
   svg.append(
     s("rect", { x: 0, y: 0, width: L.width, height: L.height, fill: "#FBFAF7", stroke: "#3B3734", "stroke-width": 0.12 }),
     s("g", { stroke: "#E7E3DC", "stroke-width": 0.02 },
@@ -49,15 +51,16 @@ function planSvg(L, { pad = 0.6, labels = true, styleOf = () => null } = {}) {
     under, els, over,
   );
   const drawEl = (e, style) => {
-    const g = s("g", { transform: `translate(${e.x} ${e.y}) rotate(${e.rot || 0})` },
+    const g = s("g", { class: "ins-el", "data-id": e.id, transform: `translate(${e.x} ${e.y}) rotate(${e.rot || 0})` },
       s("rect", { x: -e.w / 2, y: -e.h / 2, width: e.w, height: e.h, rx: 0.06, fill: style?.fill || KIND_FILL[e.kind] || "#EEE", stroke: style?.stroke || "#8C857A", "stroke-width": style ? 0.07 : 0.04 }));
     els.append(g);
+    nodes.set(e.id, g);
     if (labels && e.kind !== "fixture") {
       els.append(s("text", { x: e.x, y: e.y, "text-anchor": "middle", "dominant-baseline": "central", class: "ins-plan-label" }, e.label));
     }
   };
   for (const e of L.elements) drawEl(e, styleOf(e));
-  return { svg, under, over };
+  return { svg, under, over, nodes };
 }
 
 export function mount(root, params = {}) {
@@ -69,6 +72,8 @@ export function mount(root, params = {}) {
   let result = null;
   let metric = "visits";
   let showPaths = true;
+  let zoneFilter = null;     // 자리 유형 필터 (golden | pass | destination | dead)
+  let openId = null;         // 펼친 매대 행
   let products = storage.get("insightProducts", []);
   let imgPts = [], flrPts = [];
   let runToken = 0, runTimer = null;
@@ -89,7 +94,7 @@ export function mount(root, params = {}) {
   const fileUrl = (t) => t.files["bg.jpg"] || t.files["paths.jpg"];
 
   async function load() {
-    if (!api.online) return renderEmpty("서버에 연결되어 있지 않아요", "동선 분석은 서버에서 해요. python app.py로 서버를 켜고 열어 주세요.", null);
+    if (!api.online) return renderEmpty("서버에 연결되어 있지 않아요", "동선 분석은 서버에 연결돼야 볼 수 있어요. 잠시 뒤 다시 열어 주세요. 계속 안 되면 관리자에게 알려 주세요.", null);
     try {
       const res = await api.json("/api/tracks");
       tracks = res.tracks.filter((t) => t.status === "done");
@@ -105,6 +110,7 @@ export function mount(root, params = {}) {
   function pick(t) {
     track = t;
     result = null;
+    zoneFilter = null; openId = null;
     if (t.calibration) slot = t.calibration.slot;
     cmp = store.seller.trackCompares[trackCompareKey(t.id, slot)] || null; // 시연 준비에서 미리 계산해 둔 결과
     imgPts = t.calibration ? t.calibration.image_points.map((p) => [...p]) : [];
@@ -246,22 +252,71 @@ export function mount(root, params = {}) {
       s("text", { x: hs.x, y: hs.y, "text-anchor": "middle", "dominant-baseline": "central", fill: "#B8405E", "font-size": 0.42, "font-weight": 700 }, `+${i + 1}`)));
 
     const sorted = [...result.elements].sort((a, b) => b.share - a.share);
+    const shown = zoneFilter ? sorted.filter((x) => x.zone === zoneFilter) : sorted;
     const bar = (label, v) => h("div", { class: "ins-bar" }, h("span", { class: "t-tiny" }, label), h("span", { class: "ins-bar-track" }, h("span", { style: { width: pct(v) } })), h("span", { class: "num t-tiny" }, pct(v)));
-    const card = (x) => h("li", { class: `ins-card is-${x.zone}` },
-      h("div", { class: "ins-card-head" }, h("b", {}, x.label), badge(x.zone_label, ZONE_STYLE[x.zone].tone)),
-      bar("지나간 손님", x.share), bar("그중 멈춘 비율", x.stop_rate),
-      h("p", { class: "t-tiny num ins-card-meta" }, `지나간 ${x.reach}명 · 멈춘 ${x.stoppers}명${x.stoppers ? ` · 평균 ${x.dwell_avg}초` : ""}`),
-      h("p", { class: "ins-card-role" }, icon("sparkle", 13), h("span", {}, "추천: ", h("b", {}, x.role_label))),
-      h("p", { class: "t-small" }, x.reason),
-      x.products.length ? h("div", { class: "ins-chips" }, ...x.products.map((p) => h("span", { class: "ins-chip" }, p))) : null,
-    );
+
+    // 자리 유형 요약 — 누르면 그 유형만 남긴다 (도면에서는 나머지를 흐리게)
+    const sumBtn = (k, label, count, hint) => h("button", { type: "button", class: "ins-sum-btn", "aria-pressed": String(zoneFilter === k), onclick: () => { zoneFilter = zoneFilter === k ? null : k; render(); } },
+      h("span", { class: "ins-sum-label" }, k ? h("i", { class: "ins-sw", style: { background: ZONE_STYLE[k].fill, border: `1px solid ${ZONE_STYLE[k].stroke}` } }) : null, label),
+      h("b", { class: "num ins-sum-n" }, count, h("small", {}, "곳")),
+      h("span", { class: "t-tiny ins-sum-hint" }, hint));
+    const summary = h("div", { class: "ins-sum", role: "group", "aria-label": "자리 유형별로 걸러 보기" },
+      sumBtn(null, "전체 매대", sorted.length, "지나간 손님이 많은 순"),
+      ...ZONE_ORDER.map((k) => sumBtn(k, result.zones[k], sorted.filter((x) => x.zone === k).length, sorted.find((x) => x.zone === k)?.role_label || "해당 매대 없음")));
+
+    // 도면 ↔ 목록 서로 강조
+    for (const [id, node] of plan.nodes) if (byId[id] && zoneFilter && byId[id].zone !== zoneFilter) node.classList.add("is-dim");
+    const items = new Map();
+    const hi = (id, onOff) => plan.nodes.get(id)?.classList.toggle("is-hi", onOff);
+    const setOpen = (id) => {
+      if (openId && items.has(openId)) { const it = items.get(openId); it.li.classList.remove("is-open"); it.more.hidden = true; it.btn.setAttribute("aria-expanded", "false"); plan.nodes.get(openId)?.classList.remove("is-sel"); }
+      openId = openId === id ? null : id;
+      if (openId && items.has(openId)) { const it = items.get(openId); it.li.classList.add("is-open"); it.more.hidden = false; it.btn.setAttribute("aria-expanded", "true"); plan.nodes.get(openId)?.classList.add("is-sel"); }
+    };
+    const row = (x) => {
+      const open = openId === x.id;
+      const more = h("div", { class: "ins-row-more", hidden: !open },
+        bar("지나간 손님", x.share), bar("그중 멈춘 비율", x.stop_rate),
+        h("p", { class: "t-tiny num ins-card-meta" }, `지나간 ${x.reach}명 · 멈춘 ${x.stoppers}명${x.stoppers ? ` · 평균 ${x.dwell_avg}초` : ""}`),
+        h("p", { class: "t-small ins-row-reason" }, x.reason),
+        x.products.length ? h("div", { class: "ins-chips" }, ...x.products.map((p) => h("span", { class: "ins-chip" }, p))) : null,
+      );
+      const btn = h("button", { type: "button", class: "ins-row", "aria-expanded": String(open), onclick: () => setOpen(x.id) },
+        h("span", { class: "ins-row-name" }, x.label),
+        badge(x.zone_label, ZONE_STYLE[x.zone].tone),
+        h("span", { class: "num ins-row-num" }, pct(x.share)),
+        h("span", { class: "num ins-row-num" }, pct(x.stop_rate)),
+        h("span", { class: "ins-row-role" }, x.role_label),
+        icon("chevron-down", 14, "ins-row-caret"));
+      const li = h("li", { class: `ins-item${open ? " is-open" : ""}`, "data-id": x.id }, btn, more);
+      li.addEventListener("pointerenter", () => hi(x.id, true));
+      li.addEventListener("pointerleave", () => hi(x.id, false));
+      btn.addEventListener("focus", () => hi(x.id, true));
+      btn.addEventListener("blur", () => hi(x.id, false));
+      items.set(x.id, { li, btn, more });
+      if (open) plan.nodes.get(x.id)?.classList.add("is-sel");
+      return li;
+    };
+    const rowEls = shown.map(row);
+    // 도면에서 매대를 누르면 목록의 그 행을 펼친다
+    for (const x of result.elements) {
+      const node = plan.nodes.get(x.id);
+      if (!node) continue;
+      node.classList.add("is-pick");
+      node.addEventListener("click", () => {
+        if (!items.has(x.id)) { zoneFilter = null; openId = x.id; render(); document.querySelector(`.ins-item[data-id="${CSS.escape(String(x.id))}"]`)?.scrollIntoView({ block: "nearest" }); return; }
+        if (openId !== x.id) setOpen(x.id);
+        items.get(x.id).li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+    }
 
     return h("div", { class: "ins-result" },
       result.warnings.length ? h("div", { class: "alert alert-warn", role: "alert" }, icon("warning", 16), h("div", {}, ...result.warnings.map((w) => h("p", { class: "ins-warn" }, w)))) : null,
+      summary,
       h("div", { class: "ins-main" },
         h("section", { class: "panel ins-map" },
           h("div", { class: "scan-viewer-head" },
-            h("div", {}, h("h2", { class: "t-h2" }, `${slot}안 도면 위 실제 동선`), h("p", { class: "t-small" }, `동선 ${result.tracks_used}개를 올렸어요${result.outside_ratio ? ` · 도면 밖 ${pct(result.outside_ratio)}는 뺐어요` : ""}`)),
+            h("div", {}, h("h2", { class: "t-h2" }, `${slot}안 도면 위 실제 동선`), h("p", { class: "t-small" }, `동선 ${result.tracks_used}개를 올렸어요${result.outside_ratio ? ` · 도면 밖 ${pct(result.outside_ratio)}는 뺐어요` : ""} · 매대를 누르면 추천이 열려요`)),
             segmented([{ value: "visits", label: "지나간 사람" }, { value: "dwell", label: "머문 시간" }], metric, (v) => { metric = v; render(); }, { label: "바닥 색 기준", size: "sm" }),
           ),
           plan.svg,
@@ -272,21 +327,27 @@ export function mount(root, params = {}) {
             h("label", { class: "ins-toggle" }, h("input", { type: "checkbox", checked: showPaths, onchange: (e) => { showPaths = e.target.checked; render(); } }), "동선 선"),
           ),
         ),
-        h("aside", { class: "ins-side" },
-          h("section", { class: "panel ins-section" },
-            h("div", { class: "section-head" }, h("h2", { class: "t-h2" }, "매대별 추천"), h("span", { class: "t-tiny" }, `매대 앞 ${result.params.near_m}m · ${result.params.stop_s}초 이상 = 멈춤`)),
-            sorted.length ? h("ul", { class: "ins-cards" }, ...sorted.map(card)) : h("p", { class: "t-small" }, "도면에 매대가 없어요. 배치 편집에서 매대를 놓아 주세요."),
-          ),
-          h("section", { class: "panel ins-section" },
-            h("h2", { class: "t-h2" }, "매대를 더 둘 만한 자리"),
-            result.hotspots.length
-              ? h("ol", { class: "ins-hot" }, ...result.hotspots.map((hs, i) => h("li", {}, h("b", { class: "num" }, `+${i + 1}`), h("span", { class: "t-small" }, hs.reason))))
-              : h("p", { class: "t-small" }, "손님이 많이 지나간 자리는 모두 통로라, 매대를 더 두면 길이 막혀요. 지금 매대 자리 안에서 상품을 바꾸는 쪽을 권해요."),
-          ),
-          productsPanel(),
-          h("p", { class: "t-tiny ins-note" }, "영상에서 잰 동선만으로 정한 규칙 기반 추천이에요. 매출·구매 데이터는 아직 쓰지 않아요."),
+        h("section", { class: "panel ins-section ins-list" },
+          h("div", { class: "section-head" },
+            h("h2", { class: "t-h2" }, zoneFilter ? `${result.zones[zoneFilter]} ${shown.length}곳` : "매대별 추천"),
+            zoneFilter ? h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { zoneFilter = null; render(); } }, "전체 보기") : h("span", { class: "t-tiny" }, `매대 앞 ${result.params.near_m}m · ${result.params.stop_s}초 이상 = 멈춤`)),
+          !sorted.length ? h("p", { class: "t-small" }, "도면에 매대가 없어요. 배치 편집에서 매대를 놓아 주세요.")
+            : !shown.length ? h("p", { class: "t-small" }, "이 유형에 해당하는 매대가 없어요.")
+            : h("div", {},
+              h("div", { class: "ins-row ins-row-head t-tiny", "aria-hidden": "true" }, h("span", {}, "매대"), h("span", {}, "자리 유형"), h("span", { class: "ins-row-num" }, "지나감"), h("span", { class: "ins-row-num" }, "멈춤"), h("span", { class: "ins-row-role" }, "추천 상품군"), h("span", {})),
+              h("ul", { class: "ins-rows" }, ...rowEls)),
         ),
       ),
+      h("div", { class: "ins-extra" },
+        h("section", { class: "panel ins-section" },
+          h("h2", { class: "t-h2" }, "매대를 더 둘 만한 자리"),
+          result.hotspots.length
+            ? h("ol", { class: "ins-hot" }, ...result.hotspots.map((hs, i) => h("li", {}, h("b", { class: "num" }, `+${i + 1}`), h("span", { class: "t-small" }, hs.reason))))
+            : h("p", { class: "t-small" }, "손님이 많이 지나간 자리는 모두 통로라, 매대를 더 두면 길이 막혀요. 지금 매대 자리 안에서 상품을 바꾸는 쪽을 권해요."),
+        ),
+        productsPanel(),
+      ),
+      h("p", { class: "t-tiny ins-note" }, "영상에서 잰 동선만으로 정한 규칙 기반 추천이에요. 매출·구매 데이터는 아직 쓰지 않아요."),
       comparePanel(),
     );
   }
@@ -316,7 +377,7 @@ export function mount(root, params = {}) {
     let inner;
     if (!cmp) {
       inner = h("div", { class: "ins-cmp-start" },
-        h("p", { class: "t-small" }, `방문자 ${store.seller.settings.visitors}명으로 서버 시뮬레이션을 돌려 사람별 궤적을 받고, 매대 앞 ${result.params.near_m}m 안을 지나간 비율을 영상 동선과 같은 잣대로 재요.`),
+        h("p", { class: "t-small" }, `방문자 ${store.seller.settings.visitors}명으로 시뮬레이션을 돌려, 매대 앞 ${result.params.near_m}m 안을 지나간 비율을 영상 속 실제 동선과 같은 기준으로 재요.`),
         h("button", { class: "btn btn-primary btn-sm", onclick: runCompare }, icon("play", 14), "시뮬레이션 돌려서 견주기"));
     } else if (cmp.loading) {
       inner = h("p", { class: "t-small ins-cmp-start" }, h("span", { class: "spinner" }), "시뮬레이션을 돌리고 궤적을 견주고 있어요…");
@@ -336,7 +397,7 @@ export function mount(root, params = {}) {
         h("span", { class: "ins-bar-track" }, h("span", { style: { width: pct(v / max) } })), h("span", { class: "num t-tiny" }, pct(v)));
       inner = h("div", { class: "ins-cmp" },
         h("dl", { class: "ins-cmp-kpis" },
-          h("div", {}, h("dt", { class: "t-tiny" }, "순위 상관 (스피어만)"), h("dd", { class: "num" }, rho == null ? "—" : rho.toFixed(2)), h("dd", { class: "t-tiny" }, verdict)),
+          h("div", {}, h("dt", { class: "t-tiny" }, "붐비는 순서 일치도 (1에 가까울수록 일치)"), h("dd", { class: "num" }, rho == null ? "—" : rho.toFixed(2)), h("dd", { class: "t-tiny" }, verdict)),
           h("div", {}, h("dt", { class: "t-tiny" }, `가장 많이 지나간 ${cmp.top_hit.k}곳`), h("dd", { class: "num" }, `${cmp.top_hit.hit} / ${cmp.top_hit.k}`), h("dd", { class: "t-tiny" }, "실측과 예측에서 겹친 매대 수")),
           h("div", {}, h("dt", { class: "t-tiny" }, "견준 동선"), h("dd", { class: "num" }, `${cmp.tracks_used} : ${cmp.sim_paths}`), h("dd", { class: "t-tiny" }, `영상 동선 : 시뮬레이션 궤적 (방문자 ${cmp.visitor_count}명 중)`)),
         ),

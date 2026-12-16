@@ -9,7 +9,7 @@ import { createHeatOverlay, createVisitors, metricsAt } from "./simview.js";
 import { distToRect } from "./geometry.js";
 import { resultStatus, settingsKey, store, on, runServerSim } from "./store.js";
 import { serverResultSection } from "./serverpanel.js";
-import { $, badge, emptyState, fmtClock, fmtDur, fmtNum, h, icon, reducedMotion, relTime, segmented, toast } from "./ui.js";
+import { $, badge, copyText, emptyState, fmtClock, fmtDur, fmtNum, h, icon, reducedMotion, relTime, segmented, toast } from "./ui.js";
 
 const SPEEDS = [
   { value: 1, label: "1×" },
@@ -23,7 +23,11 @@ const LAYERS = [
   { key: "flow", label: "동선", icon: "flow" },
   { key: "heat", label: "혼잡도", icon: "heat" },
   { key: "dwell", label: "체류 시간", icon: "clock" },
+  { key: "names", label: "구역 이름", icon: "pin" },
 ];
+// 이름표가 겹치면 덜 중요한 쪽을 숨긴다 (LabelLayer.cull). 10 이상은 항상 보인다.
+const LABEL_PRIORITY = { entrance: 4, exit: 4, counter: 3, experience: 3, photo: 3 };
+const LABEL_ALWAYS = 12;
 
 export function mount(root, params = {}) {
   const S = store.seller;
@@ -33,7 +37,7 @@ export function mount(root, params = {}) {
     playing: false,
     t: 0,
     speed: 4,
-    layers: { visitors: true, flow: false, heat: true, dwell: false },
+    layers: { visitors: true, flow: false, heat: true, dwell: false, names: true },
     tab: "result",
     running: null, // { id, progress }
   };
@@ -58,7 +62,7 @@ export function mount(root, params = {}) {
   const view0 = storeView(L0.width, L0.height);
   const stage = createStage(stageEl, { fov: 30, position: view0.position, target: view0.target, minDistance: view0.distance * 0.45, maxDistance: view0.distance * 1.6, minPolar: 0.3, maxPolar: 1.25, parallax: 0 });
   addStudioLights(stage.scene, Math.max(L0.width, L0.height) * 1.1);
-  stage.labels.cull = false;
+  stage.labels.cull = true; // 겹치는 구역 이름표는 숨긴다 — 대기가 생긴 구역은 우선순위를 올려 항상 보이게
   stage.frameHooks.add(onFrame);
   stage.start();
 
@@ -100,17 +104,19 @@ export function mount(root, params = {}) {
         h("span", { class: "zl-queue", hidden: true }),
       );
       const height = e.kind === "photo" ? 2.6 : e.kind === "experience" ? 1.3 : e.kind === "counter" ? 1.35 : 0.6;
-      stage.labels.add(e.id, el, model.toWorld(e.x, e.y, height));
+      el.hidden = !ui.layers.names;
+      el._base = LABEL_PRIORITY[e.kind] || 1;
+      stage.labels.add(e.id, el, model.toWorld(e.x, e.y, height), { priority: el._base });
       zoneLabels.set(e.id, el);
     }
     if (r) {
       peakLabel = h("div", { class: "hot-marker", role: "note" });
       const anchor = new THREE.Vector3();
-      stage.labels.add("__peak", peakLabel, () => anchor, { priority: 5 });
+      stage.labels.add("__peak", peakLabel, () => anchor, { priority: 10 });
       peakLabel._anchor = anchor;
       const ent = L.elements.find((e) => e.kind === "entrance");
       outsideLabel = h("div", { class: "hot-marker hot-outside", role: "note" });
-      if (ent) stage.labels.add("__outside", outsideLabel, model.toWorld(ent.x, ent.y + 0.6, 0.4), { priority: 5 });
+      if (ent) stage.labels.add("__outside", outsideLabel, model.toWorld(ent.x, ent.y + 0.6, 0.4), { priority: 10 });
     }
   }
 
@@ -119,6 +125,8 @@ export function mount(root, params = {}) {
     if (visitors) visitors.visible = ui.layers.visitors;
     if (flow) flow.visible = ui.layers.flow;
     stageEl.classList.toggle("show-dwell", ui.layers.dwell);
+    for (const el of zoneLabels.values()) el.hidden = !ui.layers.names;
+    stage.labels.remeasure();
     renderLegend();
   }
 
@@ -159,6 +167,7 @@ export function mount(root, params = {}) {
       q.hidden = z.queue < 4;
       if (!q.hidden) q.replaceChildren(icon("warning", 12), `대기 ${z.queue}명`);
       el.classList.toggle("has-queue", !q.hidden);
+      stage.labels.setPriority(z.id, q.hidden ? el._base : LABEL_ALWAYS);
     }
     if (peakLabel) {
       const show = m.level.key === "high" || m.level.key === "very";
@@ -440,7 +449,18 @@ export function mount(root, params = {}) {
     };
     const ent = levelOf(sm.entrancePeak);
     const worstQ = [...sm.zones].sort((a, b) => b.peakQueue - a.peakQueue)[0];
+    const peakLv = levelOf(sm.peak.density);
+    const kpi = (label, value, unit, sub) => h("div", { class: "sd-kpi" }, h("dt", {}, label), h("dd", {}, h("b", { class: "num" }, value), unit ? h("small", {}, unit) : null), sub ? h("span", { class: "sd-kpi-sub" }, sub) : null);
     return h("div", {},
+      h("div", { class: "section sd-kpis-wrap" },
+        h("dl", { class: "sd-kpis", "aria-label": "핵심 수치" },
+          kpi("방문자 수", fmtNum(sm.visitors), "명"),
+          kpi("평균 체류 시간", fmtDur(sm.avgStay)),
+          kpi("대기 포기", fmtNum(sm.totalAbandon), "건"),
+          kpi("가장 붐빈 곳", sm.peak.density.toFixed(1), "명/㎡", peakLv.label),
+        ),
+        h("button", { class: "btn btn-secondary btn-sm sd-copy", onclick: () => copyText(clientSummary(r), "요약을 복사했어요") }, icon("copy", 15), "광고주에게 보낼 요약 복사"),
+      ),
       h("div", { class: "section sd-predict-head" },
         h("div", { class: "row-between" }, h("span", { class: "badge badge-accent" }, icon("sparkle", 13), "시뮬레이션 예상치"), live.time),
         h("div", { class: "observed" },
@@ -465,11 +485,6 @@ export function mount(root, params = {}) {
           worstQ?.peakQueue ? moment(`${worstQ.label} 대기 최대 ${worstQ.peakQueue}명`, `대기 포기 ${worstQ.abandons}건`, worstQ.peakQueueFrame * r.rec, "warning") : null,
           sm.peakOutside ? moment(`입장 대기 최대 ${sm.peakOutside}명`, "입구 안쪽이 꽉 차서 밖에서 기다림", sm.peakOutsideFrame * r.rec, "door-in") : null,
         ),
-        h("dl", { class: "kv-list" },
-          h("div", { class: "kv" }, h("dt", {}, "평균 체류 시간"), h("dd", { class: "num" }, fmtDur(sm.avgStay))),
-          h("div", { class: "kv" }, h("dt", {}, "대기 포기 (전체)"), h("dd", { class: "num" }, `${fmtNum(sm.totalAbandon)}건`)),
-          h("div", { class: "kv" }, h("dt", {}, "방문자 수"), h("dd", { class: "num" }, `${fmtNum(sm.visitors)}명`)),
-        ),
       ),
       h("div", { class: "section" },
         h("div", { class: "section-head" }, h("h3", { class: "t-h3" }, "구역별 (이 시점까지 누적)"), null),
@@ -480,6 +495,21 @@ export function mount(root, params = {}) {
         h("p", { class: "t-small" }, "방문객 유형별 행동값(체류·인내 시간)은 실측 근거가 아직 없는 추정치예요. 배치안끼리 상대 비교하는 용도로 보세요."),
       ),
     );
+  }
+
+  // 광고주에게 그대로 보낼 수 있는 글 요약 — 결과 패널에 보이는 수치만 쓴다.
+  function clientSummary(r) {
+    const sm = r.summary, L = S.layouts[S.activeLayout];
+    const ent = levelOf(sm.entrancePeak), peakLv = levelOf(sm.peak.density);
+    const worstQ = [...sm.zones].sort((a, b) => b.peakQueue - a.peakQueue)[0];
+    return [
+      `[${PROJECT.name}] ${L.name} 시뮬레이션 결과 요약`,
+      `- 방문자 ${fmtNum(sm.visitors)}명이 평균 ${fmtDur(sm.avgStay)} 머물렀고, 가장 많을 때 ${fmtNum(sm.peakInside)}명이 함께 있었어요.`,
+      `- 가장 붐빈 곳은 ${sm.peak.density.toFixed(1)}명/㎡(${peakLv.label}), 입구 주변은 최대 ${sm.entrancePeak.toFixed(2)}명/㎡(${ent.label})였어요.`,
+      worstQ?.peakQueue ? `- 줄이 가장 길었던 곳은 ${worstQ.label}(최대 ${worstQ.peakQueue}명)이고, 기다리다 포기한 경우는 전체 ${fmtNum(sm.totalAbandon)}건이에요.` : `- 기다리다 포기한 경우는 전체 ${fmtNum(sm.totalAbandon)}건이에요.`,
+      sm.peakOutside ? `- 입구 안쪽이 차서 밖에서 기다린 인원은 최대 ${sm.peakOutside}명이에요.` : null,
+      "※ 실측이 아닌 시뮬레이션 예상치입니다. 배치안끼리 비교하는 용도로 봐 주세요.",
+    ].filter(Boolean).join("\n");
   }
 
   function moment(title, sub, t, ic, cls = "") {

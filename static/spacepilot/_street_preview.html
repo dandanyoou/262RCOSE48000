@@ -1,0 +1,26 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>street preview</title>
+<link rel="stylesheet" href="css/app.css"><link rel="stylesheet" href="css/buyer.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+<style>html,body{margin:0;height:100%;background:#f3ece4}#s{position:fixed;inset:0}</style></head>
+<body><div id="s"></div>
+<script type="module">
+import { createStage } from "./js/miniature.js";
+import { buildCity } from "./js/city.js";
+const el=document.getElementById("s");
+const stage=createStage(el,{fov:55,position:[0,2,10],target:[0,0,0],minDistance:0.05,maxDistance:200,minPolar:0.05,maxPolar:1.62,enablePan:true,shadows:true});
+const city=buildCity(stage); stage.start();
+window.__stage=stage; window.__city=city;
+window.__look=(id,dx,dy,dz,ty=0.25)=>{const e=city.popups.get(id);const p=e.group.position;stage.controls.target.set(p.x,ty,p.z);stage.camera.position.set(p.x+dx,dy,p.z+dz);stage.controls.update();return [p.x,p.y,p.z];};
+if(new URLSearchParams(location.search).has('nolabels')){const st=document.createElement('style');st.textContent='.stage-labels{display:none!important}';document.head.append(st);}
+const q=new URLSearchParams(location.search).get('cam');
+if(q){const a=q.split(',');const id=a[0];const n=a.slice(1).map(Number);
+ if(id==='aerial'){stage.controls.target.set(0,0,0);stage.camera.position.set(n[0],n[1],n[2]);stage.controls.update();}
+ else __look(id,n[0],n[1],n[2],n[3]);}
+</script></body></html>

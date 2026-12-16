@@ -5,10 +5,61 @@
 import { createStage } from "./miniature.js";
 import { buildCity, cityLayout, renderThumbnail, popupColor } from "./city.js";
 import { CITY, POPUPS, CATEGORIES, CATEGORY_COLORS, REGIONS, SAMPLE_REVIEWS, TODAY, daysBetween } from "./data.js";
-import { store, persistBuyer } from "./store.js";
+import { store, persistBuyer, on } from "./store.js";
 import { h, $, $$, icon, segmented, emptyState, badge, fmtDate, toISODate, fmtNum, reducedMotion, toast } from "./ui.js";
 import { openReviewModal } from "./review.js";
-import { interiorView, openInteriorModal } from "./interiors.js";
+import { interiorView, openInteriorModal, popupInterior } from "./interiors.js";
+import { popupEvent, missionsDone, markMission } from "./missions.js";
+import { createWalkWorld } from "./walkworld.js";
+import { WORLD_CLIP, WORLD_INTRO, WORLD_SEGS } from "./worlddata.js";
+import { createSeongsuWalk } from "./seongsuwalk.js";
+import { track } from "./cloud.js";
+import { buildRealMap } from "./realmap.js";
+import { SEONGSU } from "./seongsudata.js";
+import { createCloudFx } from "./cloudfx.js";
+import { createSkyView } from "./skyview.js";
+import { SKY_VIEWS, SKY_ORBITS } from "./skydata.js";
+import { STREET_FACADES, STREET_GROUND } from "./streetdata.js";
+import { createStoreGame } from "./storegame.js";
+
+// 팝업 건물을 눌렀을 때 틀어 줄 "매장으로 걸어 들어가는" 입장 영상 (데모용 AI 생성). 영상이 준비된 팝업만 적는다.
+// 거리 걷기(스크롤월드)에 쓰는 실사 영상과, 길 위의 구간. 지금은 곰돌이 문방구 앞 골목 한 구간만 있다.
+const WALK = {
+  clip: { src: "media/entry/p08_walk.mp4", poster: "media/entry/p08.jpg", duration: 9.29 },
+  stops: [
+    { from: 3.6, to: 5.6, popupId: "p08", title: POPUPS.find((x) => x.id === "p08")?.name, label: "입구 · ↑ 키로 들어가기", mark: true },
+    { from: 7.6, to: 99, popupId: "p08", title: POPUPS.find((x) => x.id === "p08")?.name, label: "매장 안", action: "매장 둘러보기 · 미션 보기", inside: true, mark: true },
+  ],
+};
+// 실사 스크롤월드: 하늘에서 본 성수 전경 → 상점마다 (내려가기 → 입구 → 매장 안 → 빠져나와 다음 상점 하늘로). 구간 시각은 worlddata.js에서 온다.
+const WORLD = {
+  clip: WORLD_CLIP,
+  segs: WORLD_SEGS,
+  stops: [
+    ...(WORLD_INTRO ? [{ from: 0, to: WORLD_INTRO, title: "성수 팝업 지구", label: "스크롤해서 상점으로 내려가기" }] : []),
+    ...WORLD_SEGS.flatMap((g) => {
+      const title = POPUPS.find((p) => p.id === g.id)?.name || "성수 팝업";
+      return [
+        { from: g.t0, to: g.door, popupId: g.id, title, label: "하늘에서 내려가는 중" },
+        { from: g.door, to: g.inside, popupId: g.id, title, label: "입구 · 스크롤해서 들어가기", mark: true },
+        { from: g.inside, to: g.leave, popupId: g.id, title, label: "매장 안", action: "매장 안 걸어 다니기 · 미션 하기", inside: true },
+        { from: g.leave, to: g.t1, popupId: g.id, title, label: "빠져나와 다음 팝업으로 날아가는 중" },
+      ];
+    }),
+    { from: WORLD_SEGS.at(-1).t1, to: 1e9, title: "성수 팝업 지구", label: "한 바퀴 다 돌았어요" },
+  ],
+};
+// 매장 안 장면에서 미션(구역 id)마다 누를 수 있는 지점. [상점 구간 시작부터의 시각, x, y] — x·y는 영상 화면 기준 0~1이고 카메라 움직임을 따라간다.
+WORLD.spots = {
+  p08: {
+    from: 7.5, to: 9.75,
+    wall: [[7.6, 0.582, 0.51], [8.6, 0.574, 0.517], [9.5, 0.574, 0.51]],   // 선반 위 곰 인형
+    main: [[7.6, 0.21, 0.21], [8.6, 0.222, 0.19], [9.5, 0.21, 0.18]],       // 벽의 일러스트 액자
+    exp: [[7.6, 0.453, 0.53], [8.6, 0.426, 0.555], [9.5, 0.406, 0.54]],     // 가운데 엽서 회전대
+    photo: [[7.6, 0.37, 0.75], [8.6, 0.332, 0.8], [9.5, 0.3, 0.82]],        // 앞쪽 일러스트 진열대
+  },
+};
+const ENTRY_CLIPS = { p08: { src: "media/entry/p08.mp4", poster: "media/entry/p08.jpg" } };
 
 // ── 다른 구매자 화면(요즘 뜨는·인기 순위)과 같이 쓰는 도우미 ──────────────────
 
@@ -99,7 +150,9 @@ export function mount(root, params = {}) {
   const cleanup = [];
   const st = {
     q: "", region: "성수", date: new Date(TODAY), openOnly: true, cats: new Set(), sort: "saves",
-    view: store.buyer.view || "mini", night: store.buyer.timeOfDay === "night",
+    view: (store.buyer.view === "world" ? "mini" : store.buyer.view) || "mini", // 예전 "world"(영상만 보던 미니어처)는 미니어처로 합쳐졌다
+    style: store.buyer.worldStyle === "mini" ? "mini" : "real", // 미니어처 보기의 두 모습: "real"(실사 스크롤월드, 기본) | "mini"(3D 모형)
+    night: store.buyer.timeOfDay === "night",
     selected: null, hovered: null, detailOpen: false, ready: false, sheet: "half",
   };
 
@@ -128,17 +181,79 @@ export function mount(root, params = {}) {
   const stageEl = h("div", { class: "stage bx-stage" });
   const svgWrap = h("div", { class: "bx-svgmap", hidden: true });
   const tooltip = h("div", { class: "bx-tooltip", role: "tooltip", hidden: true });
-  const viewSeg = segmented([{ value: "mini", label: "미니어처", icon: "cube" }, { value: "map", label: "지도", icon: "map" }], st.view, (v) => setView(v), { label: "보기 방식", size: "sm" });
-  const timeSeg = segmented([{ value: "day", label: "낮", icon: "sun" }, { value: "night", label: "밤", icon: "moon" }], st.night ? "night" : "day", (v) => setNight(v === "night"), { label: "낮과 밤", size: "sm" });
-  const homeBtn = h("button", { type: "button", class: "btn btn-secondary btn-sm bx-home" }, icon("home", 14), "전체 보기");
+  const viewSeg = segmented([{ value: "walk", label: "거리 걷기", icon: "route" }, { value: "mini", label: "하늘에서 보기", icon: "cube" }, { value: "map", label: "지도", icon: "map" }], st.view, (v) => setView(v), { label: "보기 방식", size: "sm" });
+  // 하늘에서 보기의 두 모습 — 낮/밤처럼 골라 본다. 실사가 기본.
+  const styleSeg = segmented([{ value: "real", label: "실사", icon: "photo" }, { value: "mini", label: "미니어처", icon: "cube" }], st.style, (v) => setStyle(v), { label: "실사와 미니어처", size: "sm" });
+  // 시간대: 오전 · 낮 · 노을 · 밤. 거리 걷기와 하늘에서 보기는 네 가지를 다 그리고, 미니어처·지도는 밤만 따로 그린다.
+  st.tod = ["morning", "day", "sunset", "night"].includes(store.buyer.timeOfDay) ? store.buyer.timeOfDay : st.night ? "night" : "day";
+  const timeSeg = segmented([{ value: "morning", label: "오전", icon: "sunrise" }, { value: "day", label: "낮", icon: "sun" }, { value: "sunset", label: "노을", icon: "sunset" }, { value: "night", label: "밤", icon: "moon" }], st.tod, (v) => setTime(v), { label: "시간대", size: "sm" });
+  const homeBtn = h("button", { type: "button", class: "btn btn-secondary btn-sm bx-home", "aria-label": "전체 보기", title: "전체 보기" }, icon("home", 14), h("span", {}, "전체 보기"));
   const zoomIn = h("button", { type: "button", class: "icon-btn is-bordered", "aria-label": "확대" }, icon("plus", 16));
   const zoomOut = h("button", { type: "button", class: "icon-btn is-bordered", "aria-label": "축소" }, icon("minus", 16));
   const regionNotice = h("div", { class: "bx-region-notice", hidden: true });
-  const hint = h("p", { class: "bx-hint" }, "외관·일부 골목 건물 추정 · 팝업은 가상 콘텐츠");
-  const mapWrap = h("section", { class: "bx-map", "aria-label": "팝업 지도", "data-time": st.night ? "night" : "day", "data-view": st.view },
-    stageEl, svgWrap,
-    h("div", { class: "bx-map-tl" }, viewSeg, h("span", { class: "bx-place" }, icon("pin", 14), "성수역 주변 · 지도 좌표 기반")),
-    h("div", { class: "bx-map-tr" }, timeSeg, homeBtn),
+  const hint = h("p", { class: "bx-hint" }, "팝업 이름·기간·주소는 실제 정보(12/16 확인) · 건물 외관은 AI 이미지");
+  const walkEl = h("div", { class: "bx-walk", hidden: true });
+  let walk = null; // 거리 걷기는 처음 열 때 만든다 (영상 14MB를 그때 받는다)
+  const worldEl = h("div", { class: "bx-walk", hidden: true });
+  const skyEl = h("div", { class: "bx-walk", hidden: true });
+  let sky = null; // 실사 전경(동서남북)도 처음 열 때 만든다
+  let realMode = "sky"; // 실사에서 지금 보는 것: "sky" 성수 전경 | "world" 상점으로 내려간 스크롤월드
+  const gameEl = h("div", { class: "bx-game", hidden: true });
+  const tour = { order: [], s: 0, to: 0, driving: false, at: null };
+  const tourPrev = h("button", { type: "button", class: "icon-btn", "aria-label": "이전 상점" }, icon("chevron-left", 16));
+  const tourNext = h("button", { type: "button", class: "icon-btn", "aria-label": "다음 상점" }, icon("chevron-right", 16));
+  const tourText = h("div", { class: "bx-tour-text", "aria-live": "polite" });
+  const tourEnter = h("button", { type: "button", class: "bx-tour-enter", hidden: true }, icon("door-in", 16), "매장 안으로 들어가기");
+  const tourReal = h("button", { type: "button", class: "bx-tour-real", hidden: true }, icon("photo", 15), "실사로 보기");
+  const tourBar = h("div", { class: "bx-tour" }, h("div", { class: "bx-tour-actions" }, tourEnter, tourReal), h("div", { class: "bx-tour-nav" }, tourPrev, tourText, tourNext));
+  // 실사 월드에서 상점 사이를 건너뛰는 버튼 (스크롤로도 이어서 갈 수 있다)
+  const worldPrev = h("button", { type: "button", class: "icon-btn", "aria-label": "이전 상점" }, icon("chevron-left", 16));
+  const worldNext = h("button", { type: "button", class: "icon-btn", "aria-label": "다음 상점" }, icon("chevron-right", 16));
+  const worldText = h("div", { class: "bx-tour-text", "aria-live": "polite" });
+  const worldUp = h("button", { type: "button", class: "bx-world-up" }, icon("chevron-left", 14), "성수 전경으로");
+  const worldNav = h("div", { class: "bx-tour-nav bx-world-nav" }, worldPrev, worldText, worldNext);
+  let worldAt = -1; // 지금 보고 있는 상점 구간 번호 (-1: 성수 전경)
+  function renderWorldNav() {
+    const n = WORLD.segs.length, p = worldAt >= 0 ? byId(WORLD.segs[worldAt].id) : null;
+    worldText.replaceChildren(...(p
+      ? [h("span", { class: "num" }, `${worldAt + 1} / ${n}`), h("b", {}, p.name)]
+      : [h("span", {}, `팝업 ${n}곳 · 스크롤하면 상점으로 내려가요`), h("b", {}, "성수 팝업 지구")]));
+    worldPrev.disabled = worldAt < 0;
+    worldNext.disabled = worldAt >= n - 1;
+  }
+  const worldJump = (i) => { if (i < 0) world?.jumpTo(0); else if (WORLD.segs[i]) world?.jumpTo(WORLD.segs[i].t0 + 0.05); };
+  worldPrev.addEventListener("click", () => worldJump(worldAt - 1));
+  worldNext.addEventListener("click", () => worldJump(worldAt + 1));
+  worldUp.addEventListener("click", () => showSky());
+  let game = null; // 매장 안 걸어 다니기 — 열 때 만들고 나가면 없앤다 (WebGL 컨텍스트를 돌려준다)
+  let world = null; // 미니어처(스크롤월드)도 처음 열 때 만든다
+  // 스크롤월드 매장 안에서 하는 미션: 상세 패널의 미션과 같은 진행 상태를 쓴다.
+  const worldGame = (() => {
+    const p = byId("p08"); if (!p) return null;
+    const event = popupEvent(p, popupInterior(p)); if (!event) return null;
+    const t0 = WORLD.segs.find((g) => g.id === "p08")?.t0; if (t0 == null) return null;
+    return { p, event, t0, spots: WORLD.spots.p08, findType: event.missions.find((m) => m.hidden)?.type };
+  })();
+  const worldHud = h("div", { class: "wk-hud", hidden: true, role: "status" });
+  function renderWorldHud() {
+    if (!worldGame) return;
+    const { p, event } = worldGame, done = missionsDone(p, event), all = done.size === event.missions.length;
+    worldHud.classList.toggle("is-complete", all);
+    worldHud.replaceChildren(
+      h("span", { class: "wk-hud-kind" }, icon(all ? "gift" : "sparkle", 13), event.kind),
+      h("b", { class: "wk-hud-title" }, all ? "미션 완료 · 리워드가 열렸어요" : event.title),
+      h("div", { class: "wk-hud-row" },
+        h("ol", { class: "mx-stamps" }, ...event.missions.map((m) => h("li", { class: done.has(m.id) ? "is-done" : "", title: m.title }, icon(done.has(m.id) ? "check" : m.type.icon, 14)))),
+        h("span", { class: "mx-count num" }, h("b", {}, String(done.size)), ` / ${event.missions.length}`)),
+      h("span", { class: "wk-hud-tip" }, all ? event.reward : "화면 속 물건을 눌러 찾아보세요"),
+    );
+    world?.setFound(done);
+  }
+  const offMissions = on((topic, id) => { if (topic === "missions" && id === worldGame?.p.id) renderWorldHud(); });
+  const mapWrap = h("section", { class: "bx-map", "aria-label": "팝업 지도", "data-time": st.night ? "night" : "day", "data-tod": st.tod, "data-view": st.view, "data-style": st.style },
+    stageEl, svgWrap, walkEl, worldEl, skyEl, gameEl, tourBar,
+    h("div", { class: "bx-map-tl" }, viewSeg, h("span", { class: "bx-place" }, icon("pin", 14), "성수동 · 실제 도로와 건물 위치")),
+    h("div", { class: "bx-map-tr" }, styleSeg, timeSeg, homeBtn),
     h("div", { class: "bx-map-br" }, h("div", { class: "bx-zoom" }, zoomIn, zoomOut)),
     h("div", { class: "bx-map-bl" }, hint, h("p", { class: "bx-caption" }, h("a", { href: "https://www.openstreetmap.org/copyright", target: "_blank", rel: "noopener noreferrer" }, "© OpenStreetMap contributors · ODbL"))),
     regionNotice, tooltip,
@@ -155,7 +270,7 @@ export function mount(root, params = {}) {
     handle,
     h("header", { class: "bx-list-head" },
       h("div", {}, listTitle, listSub),
-      h("div", { class: "bx-list-tools" }, badge("데모 데이터", "outline"), sortSel),
+      h("div", { class: "bx-list-tools" }, badge("실제 팝업 · 수치는 데모", "outline"), sortSel),
     ),
     listEl, detailEl,
   );
@@ -185,6 +300,7 @@ export function mount(root, params = {}) {
     else stage.camera.clearViewOffset();
   });
   const city = buildCity(stage);
+  if (new URLSearchParams(location.search).has("debug")) window.__bx = { stage, city, get walk() { return walk; }, get sky() { return sky; }, get map() { return map; } }; // 개발용: 콘솔에서 장면을 들여다볼 때만
   stage.labels.cull = true;
   if (st.night) city.setTimeOfDay(1);
 
@@ -202,6 +318,41 @@ export function mount(root, params = {}) {
     el.addEventListener("blur", () => setHover(null, "label"));
     stage.labels.add(p.id, el, entry.anchor, { priority: 1 });
     labels.set(p.id, el);
+  }
+
+  // ── 입장 영상: 3D 지도에서 팝업을 누르면 지도 위에 "문 열고 들어가는" 영상을 한 번 틀고, 끝나면 지도로 돌아온다 ──
+  let entryClose = null;
+  function playEntry(id) {
+    const clip = ENTRY_CLIPS[id], p = byId(id);
+    if (!clip || !p || st.view !== "mini" || reducedMotion()) return;
+    entryClose?.(true);
+    const video = h("video", { class: "bx-entry-video", src: clip.src, poster: clip.poster, preload: "auto", playsinline: "", "aria-hidden": "true" });
+    video.muted = true;
+    const skip = h("button", { type: "button", class: "bx-entry-skip" }, "건너뛰기");
+    const box = h("div", { class: "bx-entry", role: "group", "aria-label": `${p.name} 입장 영상` },
+      video,
+      h("div", { class: "bx-entry-cap" }, h("b", {}, p.name), h("span", {}, "매장으로 들어가는 중")),
+      h("span", { class: "bx-entry-note" }, "데모용 AI 생성 영상"),
+      skip);
+    let done = false;
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const close = (now) => {
+      if (done) return;
+      done = true; entryClose = null;
+      document.removeEventListener("keydown", onKey);
+      video.pause();
+      if (now === true) { box.remove(); return; }
+      box.classList.add("is-leaving");
+      setTimeout(() => box.remove(), 450);
+    };
+    entryClose = close;
+    video.addEventListener("ended", () => setTimeout(close, 350));
+    video.addEventListener("error", () => close(true));
+    skip.addEventListener("click", close);
+    document.addEventListener("keydown", onKey);
+    mapWrap.append(box);
+    tooltip.hidden = true;
+    video.play().catch(() => close(true)); // 자동 재생이 막힌 환경이면 그냥 넘어간다
   }
 
   // 캔버스 위 마우스: 건물 위면 띄우고 툴팁, 클릭(드래그 아님)이면 선택
@@ -249,10 +400,21 @@ export function mount(root, params = {}) {
   }
 
   // ── 단순 지도(SVG) ──
-  const map = buildSvgMap(svgWrap, {
+  // 실제 성수동 도로·건물(OpenStreetMap) 위에, 거리 걷기와 같은 좌표(가게 문 위치)로 핀을 올린다.
+  const map = buildRealMap(svgWrap, {
+    popups: SEONGSU.lots.filter((l) => l.pop && byId(l.k)).map((l) => ({ id: l.k, name: byId(l.k).name, color: popupColor(byId(l.k)), x: l.door[0], z: l.door[1] })),
+    insets: () => {
+      // 휴대폰에서는 아래 시트가 지도를 덮는다: 덮인 만큼을 빼고 가운데를 잡는다
+      const mobile = matchMedia("(max-width: 760px)").matches;
+      if (!mobile || typeof side === "undefined") return { top: 104, right: 30, bottom: 60, left: 30 };
+      const mr = svgWrap.getBoundingClientRect(), pr = side.getBoundingClientRect();
+      return { top: 104, right: 14, left: 14, bottom: Math.round(Math.min(mr.height * 0.7, Math.max(0, mr.bottom - pr.top))) + 10 };
+    },
     onSelect: (id) => select(id),
     onHover: (id) => setHover(id, "map"),
     onViewport: () => { if (st.view === "map") renderList(); },
+    onDescend: (id) => descendToStreet(id),
+    nameOf: (id) => byId(id)?.name,
   });
 
   // ── 상태 반영 ──
@@ -279,11 +441,93 @@ export function mount(root, params = {}) {
     return [...list].sort(by);
   }
 
+  // ── 미니어처 투어: 스크롤하면 카메라가 상점으로 내려갔다가, 빠져나와 지도 위를 날아 다음 상점으로 간다 ──
+  // s: 0 = 지구 전체, k = k번째 상점 앞. 상점 순서는 가까운 곳끼리 이어 지도를 한 바퀴 돈다.
+  const ZIN = 2.7, ZFLY = 1.15;
+  const smooth = (u) => u * u * (3 - 2 * u);
+  function tourRebuild() {
+    const pt = (id) => city.popups.get(id).lot;
+    const rest = new Set(POPUPS.filter((p) => visibleIds.has(p.id) && city.popups.get(p.id)).map((p) => p.id));
+    const order = [];
+    let cur = null;
+    for (const id of rest) if (cur == null || pt(id).x + pt(id).z * 0.4 < pt(cur).x + pt(cur).z * 0.4) cur = id;
+    while (cur != null) {
+      order.push(cur); rest.delete(cur);
+      let best = null, bd = Infinity;
+      for (const id of rest) { const d = Math.hypot(pt(id).x - pt(cur).x, pt(id).z - pt(cur).z); if (d < bd) { bd = d; best = id; } }
+      cur = best;
+    }
+    const keep = tour.at ? order.indexOf(tour.at) + 1 : 0;
+    tour.order = order; tour.s = tour.to = keep; if (!keep) tour.at = null;
+    renderTour();
+  }
+  function tourPose(s) {
+    const n = tour.order.length, pt = (k) => city.popups.get(tour.order[k - 1]).lot;
+    if (!n || s <= 0) return { x: 0, z: 0, zoom: 1 };
+    const k = Math.min(n, Math.floor(s)), u = smooth(Math.min(1, Math.max(0, (s - k - 0.1) / 0.8))); // 상점 앞에서는 잠깐 머문다
+    if (k === 0) { const b = pt(1); return { x: b.x * u, z: b.z * u, zoom: 1 + (ZIN - 1) * u }; }
+    if (k >= n) return { x: pt(n).x, z: pt(n).z, zoom: ZIN };
+    const a = pt(k), b = pt(k + 1), far = Math.min(1, Math.hypot(b.x - a.x, b.z - a.z) / 7);
+    return { x: a.x + (b.x - a.x) * u, z: a.z + (b.z - a.z) * u, zoom: ZIN + (ZFLY - ZIN) * Math.sin(Math.PI * u) * far }; // 빠져나왔다가 다시 내려간다
+  }
+  function tourGo(k) {
+    tour.to = Math.max(0, Math.min(tour.order.length, k));
+    tour.driving = true;
+    renderTour();
+  }
+  function tourArrive() {
+    const k = Math.round(tour.s), id = k ? tour.order[k - 1] : null;
+    tour.at = id;
+    if (id && st.selected !== id) select(id, { fly: false, from: "tour" });
+    renderTour();
+  }
+  function renderTour() {
+    const n = tour.order.length, k = Math.round(tour.to), p = k ? byId(tour.order[k - 1]) : null;
+    tourText.replaceChildren(...(p
+      ? [h("span", { class: "num" }, `${k} / ${n}`), h("b", {}, p.name)]
+      : [h("span", {}, n ? `팝업 ${n}곳 · 스크롤하면 상점으로 내려가요` : "조건에 맞는 팝업이 없어요"), h("b", {}, "성수 팝업 지구")]));
+    tourPrev.disabled = k <= 0;
+    tourNext.disabled = k >= n;
+    const here = !tour.driving && p && tour.at === p.id;
+    tourEnter.hidden = !here;
+    tourReal.hidden = !(here && WORLD.stops.some((s) => s.popupId === p.id));
+  }
+  tourPrev.addEventListener("click", () => tourGo(Math.round(tour.to) - 1));
+  tourNext.addEventListener("click", () => tourGo(Math.round(tour.to) + 1));
+  tourEnter.addEventListener("click", () => openGame(byId(tour.at)));
+  tourReal.addEventListener("click", () => { const id = tour.at; realMode = "sky"; setStyle("real"); if (id) select(id, { fly: false }); });
+  let wheelIdle = 0;
+  stageEl.addEventListener("wheel", (e) => {
+    if (st.view !== "mini" || st.style !== "mini") return;
+    e.preventDefault();
+    tour.to = Math.max(0, Math.min(tour.order.length, tour.to + e.deltaY * (e.deltaMode ? 0.06 : 0.0022)));
+    tour.driving = true;
+    renderTour();
+    clearTimeout(wheelIdle);
+    wheelIdle = setTimeout(() => tourGo(Math.round(tour.to)), 320); // 손을 떼면 가까운 상점 앞에 멈춘다
+  }, { passive: false });
+  stage.controls.enableZoom = false; // 스크롤은 투어가 쓴다 (확대·축소는 오른쪽 아래 버튼)
+  stage.frameHooks.add((dt) => {
+    if (!tour.driving) return;
+    tour.s += (tour.to - tour.s) * (1 - Math.pow(0.004, dt));
+    const settled = Math.abs(tour.to - tour.s) < 0.004;
+    if (settled) tour.s = tour.to;
+    const pose = tourPose(tour.s), cam = stage.camera, tg = stage.controls.target, k = 1 - Math.pow(0.0002, dt);
+    const dx = (pose.x - tg.x) * k, dy = (0.6 - tg.y) * k, dz = (pose.z - tg.z) * k;
+    tg.x += dx; tg.y += dy; tg.z += dz;
+    cam.position.x += dx; cam.position.y += dy; cam.position.z += dz; // 드래그로 돌려 놓은 방향은 그대로 둔다
+    cam.zoom += (pose.zoom - cam.zoom) * k;
+    cam.updateProjectionMatrix();
+    if (settled && Math.hypot(pose.x - tg.x, pose.z - tg.z) < 0.03 && Math.abs(pose.zoom - cam.zoom) < 0.01 && Number.isInteger(tour.to)) { tour.driving = false; tourArrive(); }
+  });
+
   function applyFilters() {
     const filtered = POPUPS.filter(matches);
     visibleIds = new Set(filtered.map((p) => p.id));
     for (const [id, el] of labels) el.hidden = !visibleIds.has(id);
     map.setVisible(visibleIds);
+    sky?.setVisible(visibleIds);
+    tourRebuild();
     if (st.selected && !visibleIds.has(st.selected)) closeDetail();
     for (const c of catChips) c.setAttribute("aria-pressed", String(st.cats.has(c.dataset.cat)));
     openChip.setAttribute("aria-pressed", String(st.openOnly));
@@ -391,17 +635,18 @@ export function mount(root, params = {}) {
     for (const c of $$(".bx-card", listEl)) {
       const on = c.dataset.id === id;
       c.classList.toggle("is-selected", on);
-      c.querySelector(".bx-card-main").setAttribute("aria-current", on ? "true" : "false");
+      c.querySelector(".bx-card-main")?.setAttribute("aria-current", on ? "true" : "false"); // 로딩 중 스켈레톤 카드에는 버튼이 없다
     }
     if (from !== "list") $(`.bx-card[data-id="${id}"]`, listEl)?.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
     if (fly && st.view === "mini") {
-      const e = city.popups.get(id);
-      const off = stage.camera.position.clone().sub(stage.controls.target);
-      if (off.length() > 70) off.setLength(70);
-      const t = [e.lot.x, 0.6, e.lot.z];
-      stage.flyTo(t, [t[0] + off.x, t[1] + off.y, t[2] + off.z], 480);
+      const k = tour.order.indexOf(id) + 1; // 투어의 그 상점 자리로 날아간다
+      if (k) tourGo(k);
+      const i = WORLD.segs.findIndex((g) => g.id === id); // 실사 월드에서는 그 상점 하늘로 건너뛴다
+      if (st.style === "real" && realMode === "world" && i >= 0 && i !== worldAt) worldJump(i);
     }
+    sky?.setSelected(id);
     if (st.view === "map") map.focus(id);
+    if (fly && st.view === "walk" && gameEl.hidden) walk?.walkTo?.(id); // 거리 걷기에서는 그 가게 문 앞으로 걸어간다
     openDetail(p);
   }
 
@@ -415,7 +660,7 @@ export function mount(root, params = {}) {
     stage.labels.setPriority(id, 1);
     stage.labels.remeasure();
     map.setSelected(null);
-    for (const c of $$(".bx-card", listEl)) { c.classList.remove("is-selected"); c.querySelector(".bx-card-main").setAttribute("aria-current", "false"); }
+    for (const c of $$(".bx-card", listEl)) { c.classList.remove("is-selected"); c.querySelector(".bx-card-main")?.setAttribute("aria-current", "false"); }
   }
 
   // ── 상세 패널 ──
@@ -443,6 +688,7 @@ export function mount(root, params = {}) {
   }
 
   function renderDetail(p) {
+    track("view", { popup: p.id });
     const mine = store.buyer.myReviews[p.id];
     const s = popupStatus(p, st.date);
     const tags = Object.entries(p.tags).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 4);
@@ -461,7 +707,7 @@ export function mount(root, params = {}) {
     detailEl.replaceChildren(
       h("div", { class: "bx-detail-bar" },
         h("button", { type: "button", class: "btn btn-ghost btn-sm bx-detail-back", onclick: () => closeDetail() }, icon("chevron-left", 16), "목록"),
-        badge("데모 데이터", "outline"),
+        badge("실제 팝업 · 수치는 데모", "outline"),
       ),
       h("div", { class: "bx-detail-scroll" },
         heroGallery(p),
@@ -469,6 +715,7 @@ export function mount(root, params = {}) {
           h("p", { class: "bx-card-cat" }, catDot(p.category), `${p.category} · ${p.brand}`),
           h("h2", { class: "t-title" }, p.name),
           h("p", { class: "t-body" }, p.desc),
+          h("p", { class: "t-tiny bx-demo-note" }, "이름·기간·주소는 공개 게시물(팝가·위픽레터, 12/16 확인)의 실제 팝업 정보예요. 저장·후기·대기 수치와 사진·3D 공간은 데모용이고, 브랜드와 제휴한 서비스가 아닙니다."),
         ),
         h("div", { class: "bx-detail-actions" }, saveButton(p, { className: "btn btn-secondary" }), writeBtn),
         queueSection(p, st.date),
@@ -483,6 +730,7 @@ export function mount(root, params = {}) {
             h("h3", { class: "t-h3" }, "내부 구성"),
             h("div", { class: "bx-interior-end" },
               h("span", { class: "t-tiny" }, "데모 배치 · 이벤트"),
+              h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => openGame(p) }, icon("person", 14), "걸어서 둘러보기"),
               h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => openInteriorModal(p, { mode: iv.mode, layer: iv.layer }) }, icon("external", 14), "크게 보기"),
             ),
           ),
@@ -588,28 +836,175 @@ export function mount(root, params = {}) {
   sortSel.addEventListener("change", () => { st.sort = sortSel.value; renderList(); });
 
   // ── 보기 전환 ──
+  // 매장 안 걸어 다니기: 지도 자리에 3D 매장을 띄우고, 뒤에서 돌던 영상·도시 장면은 멈춘다.
+  function openGame(p) {
+    track("enter", { popup: p?.id });
+    if (!p) return;
+    closeGame(false);
+    if (st.selected !== p.id) select(p.id, { fly: false });
+    walk?.stop(); world?.stop(); sky?.stop(); stage.stop(); entryClose?.(true);
+    gameEl.hidden = false;
+    mapWrap.classList.add("is-gaming");
+    try { game = createStoreGame(gameEl, p, { onExit: () => closeGame(), color: popupColor(p) }); }
+    catch (err) { console.warn("매장 안 3D 장면을 만들 수 없어요", err); closeGame(); toast("이 기기에서는 3D 매장을 열 수 없어요. 내부 구성에서 미션을 확인해 주세요.", { duration: 3200 }); }
+  }
+  function closeGame(restore = true) {
+    if (!game && gameEl.hidden) return;
+    game?.dispose(); game = null;
+    gameEl.replaceChildren(); gameEl.hidden = true;
+    mapWrap.classList.remove("is-gaming");
+    if (restore) setView(st.view);
+  }
+  // 실사 스크롤월드: 하늘에서 보기의 기본 모습. 처음 열 때 만들고(영상을 그때 받는다) 다른 보기로 가면 멈춘다.
+  function ensureWorld() {
+    if (world) return world;
+    world = createWalkWorld(worldEl, {
+        clip: WORLD.clip, look: false, speed: 2.4, wheel: 0.0075,
+        caption: { title: "성수 팝업 지구", sub: "스크롤해서 상점으로 내려가기" },
+        hints: ["내려가기", "돌아가기"], loadingText: "성수를 불러오는 중…",
+        label: "성수 실사 월드. 스크롤이나 방향키 위아래로 상점에 들어갔다 나와 다음 상점으로 날아가요.",
+        stops: WORLD.stops.map((s) => ({ ...s, onAction: () => openGame(byId(s.popupId)) })),
+        onStop: (s) => {
+          worldHud.hidden = !(s?.inside && s.popupId === worldGame?.p.id);
+          const i = s?.popupId ? WORLD.segs.findIndex((g) => g.id === s.popupId) : -1;
+          if (i !== worldAt) { worldAt = i; renderWorldNav(); }
+          if (s?.inside && st.selected !== s.popupId) select(s.popupId, { fly: false });
+        },
+        hotspots: worldGame ? worldGame.event.missions.filter((m) => worldGame.spots[m.id]).map((m) => ({ id: m.id, from: worldGame.t0 + worldGame.spots.from, to: worldGame.t0 + worldGame.spots.to, keys: worldGame.spots[m.id].map(([t, x, y]) => [worldGame.t0 + t, x, y]), label: m.title, icon: m.type.icon, hidden: m.type === worldGame.findType })) : [],
+        onHotspot: (s) => {
+          const { p, event } = worldGame;
+          if (missionsDone(p, event).has(s.id)) { toast(`이미 찾았어요 · ${s.label}`, { duration: 1400 }); return; }
+          const next = markMission(p, event, s.id, true);
+          if (next.size === event.missions.length) toast(`미션 완료! 리워드가 열렸어요 — ${event.reward}`, { tone: "success", duration: 3600 });
+          else toast(`찾았다! ${s.label} · 스탬프 ${next.size}/${event.missions.length}`, { tone: "success", duration: 2000 });
+        },
+    });
+    world.el.append(worldHud, worldNav, worldUp);
+    renderWorldHud(); renderWorldNav();
+    return world;
+  }
+  // 실사 전경: 동서남북 네 방향에서 내려다본 성수. 핀을 누르면 그 상점으로 내려간다.
+  function ensureSky() {
+    if (sky) return sky;
+    sky = createSkyView(skyEl, {
+      views: SKY_VIEWS,
+      orbits: SKY_ORBITS,
+      popups: POPUPS.map((p) => ({ id: p.id, name: p.name, sub: p.category, color: popupColor(p) })),
+      onPick: (id) => select(id, { fly: false }),
+      onDive: (id) => diveTo(id),
+      onDescend: (id) => descendToStreet(id),
+      onDescendStart: () => { cameFrom = "sky"; ensureFx().cover(1); },
+      onDescProgress: (d) => { if (!landing && st.view !== "walk") ensureFx().hint(d * 0.9, 1); },
+      onTour: WORLD.segs.length > 1 ? () => { realMode = "world"; setView("mini"); worldJump(-1); } : null,
+    });
+    sky.setTimeOfDay?.(st.tod);
+    sky.setVisible(visibleIds);
+    if (st.selected) sky.setSelected(st.selected);
+    return sky;
+  }
+  // 전경에서 상점으로 내려간다: 그 상점의 스크롤월드 구간이 있으면 거기로, 없으면 바로 매장 안으로.
+  function diveTo(id) {
+    const i = WORLD.segs.findIndex((g) => g.id === id);
+    if (i < 0) { openGame(byId(id)); return; }
+    realMode = "world";
+    setView("mini");
+    worldJump(i);
+  }
+  // 전경(또는 지도)에서 계속 확대해 내려왔을 때: 구름을 뚫고 내려가 그 가게 앞 거리에 내려앉는다.
+  // 거리에서 다시 축소하면(아래로 스크롤·두 손가락 오므리기) 구름 위로 올라가 떠났던 화면으로 돌아온다.
+  let landing = false, cameFrom = "sky", fx = null;
+  const ensureFx = () => { fx ??= createCloudFx(mapWrap); fx.setTone(st.tod); return fx; };
+  function descendToStreet(id) {
+    if (landing || st.view === "walk") return;
+    landing = true;
+    if (st.view === "map") cameFrom = "map";
+    ensureFx().cover(1).then(() => {
+      select(id, { fly: false });
+      setView("walk");
+      walk?.landAt?.(id, { sky: true });
+      setTimeout(() => ensureFx().reveal().then(() => { landing = false; }), 140); // 건물 사진이 올라올 틈을 조금 준다
+    });
+  }
+  function ascendToSky(id) {
+    if (landing) return;
+    landing = true;
+    ensureFx().cover(-1).then(() => {
+      if (cameFrom === "map") { if (id) select(id, { fly: false }); setView("map"); }
+      else {
+        realMode = "sky"; st.style = "real"; store.buyer.worldStyle = "real"; styleSeg.set("real");
+        if (id) select(id, { fly: false });
+        setView("mini");
+        sky?.arrive?.(id);
+      }
+      setTimeout(() => ensureFx().reveal().then(() => { landing = false; }), 120);
+    });
+  }
+  function showSky() {
+    realMode = "sky";
+    if (st.view === "mini" && st.style === "real") setView("mini");
+    sky?.reset();
+  }
+  function setStyle(v) {
+    st.style = v === "mini" ? "mini" : "real";
+    store.buyer.worldStyle = st.style;
+    persistBuyer();
+    styleSeg.set(st.style);
+    setView(st.view);
+  }
   function setView(v) {
+    closeGame(false);
     st.view = v;
     store.buyer.view = v;
     mapWrap.dataset.view = v;
     viewSeg.set(v);
-    const mini = v === "mini";
+    const skyTab = v === "mini", real = skyTab && st.style === "real", mini = skyTab && !real, walking = v === "walk";
+    mapWrap.dataset.style = st.style;
+    styleSeg.hidden = !skyTab;
     stageEl.hidden = !mini;
-    svgWrap.hidden = mini;
+    const inWorld = real && realMode === "world", inSky = real && !inWorld;
+    worldEl.hidden = !inWorld;
+    skyEl.hidden = !inSky;
+    mapWrap.dataset.real = real ? realMode : "";
+    if (inWorld) { ensureWorld().start(); if (!reducedMotion()) world.el.focus({ preventScroll: true }); } else world?.stop();
+    if (inSky) { try { ensureSky().start(); } catch (err) { console.warn("성수 전경을 만들 수 없어요", err); } } else sky?.stop();
+    svgWrap.hidden = v !== "map";
+    walkEl.hidden = !walking;
     tooltip.hidden = true;
-    timeSeg.hidden = false;
-    hint.textContent = mini ? "외관·일부 골목 건물 추정 · 팝업은 가상 콘텐츠" : "드래그로 옮기고, 스크롤이나 두 손가락으로 확대해요";
-    if (mini) stage.start(); else { stage.stop(); map.resize(); if (st.selected) map.focus(st.selected); }
+    entryClose?.(true);
+    hint.textContent = walking || real ? "" : mini ? "스크롤하면 다음 상점으로 날아가요 · 드래그로 돌려 보기 · 외관은 추정" : "드래그로 옮기고, 스크롤이나 두 손가락으로 확대해요";
+    if (walking) {
+      // 거리 걷기: 실사 건물(정면 사진 + 깊이로 만든 요철)이 늘어선 골목을 1인칭으로 직접 걷는다. 문으로 들어가면 매장 안 걸어 다니기가 열린다.
+      try {
+        walk ??= createSeongsuWalk(walkEl, {
+          data: SEONGSU,
+          facades: STREET_FACADES.filter((f) => byId(f.id)).map((f) => ({ ...f, name: byId(f.id).name, sub: byId(f.id).category, color: popupColor(byId(f.id)) })),
+          ground: STREET_GROUND,
+          onEnter: (id) => openGame(byId(id)),
+          onRise: (p) => { if (!landing) ensureFx().hint(p * 0.9, -1); },
+          onAscend: (id) => ascendToSky(id),
+          hunt: { found: store.buyer.hunt, onChange: (ids) => { store.buyer.hunt = ids; persistBuyer(); }, onFound: (it) => track("treasure", { item: it.id, street: it.street }) },
+        });
+      } catch (err) { console.warn("거리 3D 장면을 만들 수 없어요", err); toast("이 기기에서는 거리 걷기를 열 수 없어요.", { duration: 3200 }); setView("mini"); return; }
+      walk.setTimeOfDay?.(st.tod, true);
+      walk.start();
+      walk.el.focus({ preventScroll: true });
+    } else walk?.stop();
+    if (mini) stage.start(); else { stage.stop(); if (v === "map") { map.resize(); if (st.selected) map.focus(st.selected); } }
+    // 모바일: 걸어 다니거나 투어를 볼 때는 목록을 내려 화면을 넓게 쓴다
+    if ((walking || inWorld) && st.sheet !== "collapsed" && matchMedia("(max-width: 760px)").matches) setSheet("collapsed");
     renderList();
   }
-  function setNight(on) {
-    st.night = on;
-    store.buyer.timeOfDay = on ? "night" : "day";
+  function setTime(t) {
+    const on = t === "night";
+    st.tod = t; st.night = on;
+    store.buyer.timeOfDay = t;
     mapWrap.dataset.time = on ? "night" : "day";
+    mapWrap.dataset.tod = t;
     city.setTimeOfDay(on ? 1 : 0);
+    walk?.setTimeOfDay?.(t); sky?.setTimeOfDay?.(t);
   }
   homeBtn.addEventListener("click", () => {
-    if (st.view === "mini") { stage.camera.zoom=1;stage.camera.updateProjectionMatrix();stage.flyTo([0, 0, 0], homePos, 520); } else map.reset();
+    if (st.view !== "mini") map.reset(); else if (st.style === "real") showSky(); else tourGo(0);
   });
   zoomIn.addEventListener("click", () => zoomBy(0.8));
   zoomOut.addEventListener("click", () => zoomBy(1.25));
@@ -632,6 +1027,10 @@ export function mount(root, params = {}) {
     handle.setAttribute("aria-label", s === "full" ? "목록 줄이기" : "목록 펼치기");
     handle.setAttribute("aria-expanded", String(s !== "collapsed"));
   }
+  // 모바일: 지도를 만지면 목록을 내려 지도를 넓게 쓴다
+  mapWrap.addEventListener("pointerdown", (e) => {
+    if (st.sheet !== "collapsed" && matchMedia("(max-width: 760px)").matches && !e.target.closest(".bx-map-tl, .bx-map-tr")) setSheet("collapsed");
+  }, true);
   handle.addEventListener("click", () => { if (!handle._dragged) setSheet(SHEETS[(SHEETS.indexOf(st.sheet) + 1) % 3]); handle._dragged = false; });
   handle.addEventListener("keydown", (e) => {
     if (e.key === "ArrowUp") { e.preventDefault(); setSheet(SHEETS[Math.min(2, SHEETS.indexOf(st.sheet) + 1)]); }
@@ -668,6 +1067,11 @@ export function mount(root, params = {}) {
   // Esc: 상세 닫기 (모달이 떠 있으면 모달이 먼저 처리)
   const onKey = (e) => {
     if (e.key === "Escape" && st.detailOpen && !$(".overlay")) { e.preventDefault(); closeDetail(); }
+    // 미니어처: 방향키로도 다음·이전 상점으로 넘어간다 (목록·입력창을 쓰는 중이면 건드리지 않는다)
+    if (st.view === "mini" && st.style === "mini" && gameEl.hidden && !$(".overlay") && (document.activeElement === document.body || stageEl.contains(document.activeElement))) {
+      const d = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1 }[e.key];
+      if (d) { e.preventDefault(); tourGo(Math.round(tour.to) + d); }
+    }
   };
   window.addEventListener("keydown", onKey);
 
@@ -706,6 +1110,10 @@ export function mount(root, params = {}) {
     clearTimeout(detailTimer);
     interior?.dispose();
     map.dispose();
+    walk?.dispose(); fx?.dispose();
+    world?.dispose();
+    game?.dispose();
+    offMissions();
     city.dispose();
     stage.dispose();
     for (const fn of cleanup) fn();
@@ -743,7 +1151,7 @@ const s = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
-function buildSvgMap(host, { onSelect, onHover, onViewport }) {
+function buildSvgMap(host, { onSelect, onHover, onViewport, onDescend, nameOf }) {
   const { lots, streets, radius } = cityLayout();
   const RIM = radius + 0.8;
   const home = { cx: 0, cy: 0, w: RIM * 2.3 };
@@ -880,11 +1288,39 @@ function buildSvgMap(host, { onSelect, onHover, onViewport }) {
   };
   svg.addEventListener("pointerup", endPtr);
   svg.addEventListener("pointercancel", endPtr);
-  svg.addEventListener("wheel", (e) => { e.preventDefault(); zoomAt(Math.exp(e.deltaY * 0.0015), e.clientX, e.clientY); }, { passive: false });
+  // 끝까지 확대한 뒤에도 계속 스크롤하면, 화면 가운데에서 가장 가까운 팝업 앞 거리로 내려간다
+  let visible = new Set(pins.keys());
+  let desc = 0, descTimer = 0, stuckAt = 0;
+  const descText = h("span", {});
+  const descChip = h("button", { type: "button", class: "sky-desc", hidden: true }, icon("door-in", 15), descText, h("i", { class: "sky-desc-bar", "aria-hidden": "true" }));
+  host.append(descChip);
+  const nearestPin = () => { let best = null, bd = Infinity; for (const [id, pin] of pins) { if (!visible.has(id)) continue; const d = Math.hypot(pin.x - vb.cx, pin.y - vb.cy); if (d < bd) { bd = d; best = id; } } return best; };
+  const setDesc = (v) => { desc = Math.max(0, Math.min(1, v)); descChip.style.setProperty("--sky-desc", desc.toFixed(3)); };
+  const showDesc = (on) => {
+    if (descChip.hidden === !on) return;
+    descChip.hidden = !on;
+    if (on) { const name = nameOf?.(nearestPin()); descText.textContent = name ? `계속 스크롤하면 ${name} 앞 거리로 내려가요` : "계속 스크롤하면 거리로 내려가요"; }
+  };
+  const descend = () => { const id = nearestPin(); clearTimeout(descTimer); setDesc(0); showDesc(false); stuckAt = 0; if (id) onDescend?.(id); };
+  descChip.addEventListener("click", descend);
+  svg.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const before = vb.w, now = performance.now();
+    zoomAt(Math.exp(e.deltaY * 0.0015), e.clientX, e.clientY);
+    if (!onDescend) return;
+    if (e.deltaY < 0 && Math.abs(vb.w - before) < 1e-6) {
+      stuckAt ||= now; showDesc(true);
+      if (desc > 0 || now - stuckAt > 420) { // 확대하던 손길이 그대로 이어져 내려가지 않게 잠깐 뜸을 둔다
+        setDesc(desc - e.deltaY * 0.0016);
+        clearTimeout(descTimer); descTimer = setTimeout(() => setDesc(0), 900);
+        if (desc >= 1) descend();
+      }
+    } else { stuckAt = 0; clearTimeout(descTimer); setDesc(0); showDesc(false); }
+  }, { passive: false });
+  svg.addEventListener("pointerdown", () => { stuckAt = 0; setDesc(0); showDesc(false); });
   const ro = new ResizeObserver(() => apply());
   ro.observe(host);
 
-  let visible = new Set(pins.keys());
   return {
     resize: apply,
     reset: () => animateTo(home.cx, home.cy, home.w),

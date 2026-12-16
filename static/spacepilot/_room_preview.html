@@ -1,0 +1,12 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>room preview</title>
+<link rel="stylesheet" href="css/app.css"><link rel="stylesheet" href="css/buyer.css">
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<style>html,body{margin:0;height:100%}#s{position:fixed;inset:0}</style></head>
+<body><div id="s"></div>
+<script type="module">
+import { createStoreGame } from "./js/storegame.js";
+import { POPUPS } from "./js/data.js";
+const q = new URLSearchParams(location.search);
+const p = POPUPS.find((x) => x.id === (q.get("p") || "p08"));
+window.__g = createStoreGame(document.getElementById("s"), p, { onExit: () => console.log("exit") });
+</script></body></html>

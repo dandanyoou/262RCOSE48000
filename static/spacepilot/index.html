@@ -4,8 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>SpacePilot</title>
-  <meta name="description" content="팝업스토어 공간을 미니어처로 탐색하고 설계하는 SpacePilot UI 프로토타입">
+  <meta name="description" content="성수 팝업을 하늘에서 내려다보고 거리를 걸어 매장 안까지 들어가 보는 팝업 탐색, 그리고 판매자를 위한 매장 배치 설계 도구">
+  <meta name="theme-color" content="#f5f3ef">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="media/app/favicon.png">
+  <link rel="apple-touch-icon" href="media/app/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="SpacePilot">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/big-shoulders-display@5/latin-800.css">
   <link rel="stylesheet" href="css/app.css">
   <link rel="stylesheet" href="css/seller.css">
   <link rel="stylesheet" href="css/seller-sub.css">
@@ -26,6 +35,7 @@
     <nav class="subnav" id="subnav" aria-label="화면 이동"></nav>
     <div class="topbar-right">
       <button class="btn btn-ghost btn-sm tour-btn" id="tour-btn" type="button" aria-pressed="false" title="발표 순서대로 화면을 넘기며 할 일과 멘트를 보여 줘요">시연 모드</button>
+      <button class="btn btn-ghost btn-sm install-btn" id="install-btn" type="button" hidden>앱으로 설치</button>
       <span class="demo-pill" title="화면의 모든 수치와 팝업 정보는 시연용 예시입니다">프로토타입 · 데모 데이터</span>
       <div class="mode-switch" role="tablist" aria-label="사용자 모드" id="mode-switch">
         <button role="tab" data-mode="seller" aria-selected="true">판매자</button>
@@ -34,7 +44,7 @@
     </div>
   </header>
   <main id="main" tabindex="-1"></main>
-  <noscript>이 프로토타입은 JavaScript가 필요합니다.</noscript>
+  <noscript>이 화면을 보려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>

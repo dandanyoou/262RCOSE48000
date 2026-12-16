@@ -387,7 +387,7 @@ export function mount(root, params = {}) {
         const g = rectGap(a, b);
         if (g.dist >= BODY_WIDTH && g.dist < MIN_AISLE && (ZONE_KINDS.has(a.kind) || ZONE_KINDS.has(b.kind))) {
           const w = (Math.floor(g.dist * 10) / 10).toFixed(1);   // 내림 — 0.88m를 "0.9m"라 하면 기준(0.9m)을 넘은 것처럼 읽힌다
-          out.push({ level: "warn", ids: [a.id, b.id], at: g.mid, short: `통로 ${w}m`, text: `${a.label}–${b.label} 사이 통로가 ${w}m라 한 사람만 겨우 지나가요. 0.9m 이상, 붐비면 1.2m를 권장해요.` });
+          out.push({ level: "warn", kind: "aisle", gap: g.dist, width: w, pair: `${a.label}–${b.label}`, ids: [a.id, b.id], at: g.mid, short: `통로 ${w}m`, text: `${a.label}–${b.label} 사이 통로가 ${w}m라 한 사람만 겨우 지나가요. 0.9m 이상, 붐비면 1.2m를 권장해요.` });
         }
       }
     }
@@ -662,10 +662,22 @@ export function mount(root, params = {}) {
   // ── 오른쪽: 속성 ──
   function renderProps() {
     const el = L.elements.find((e) => e.id === selected);
+    // 통로 폭 경고는 문장이 거의 같아서 한 묶음으로 — 기준은 한 번만 쓰고, 좁은 순으로 한 줄씩.
+    const pick = (is) => { if (is.ids[0]) { selected = is.ids[0]; renderAll(); } };
+    const aisles = issues.filter((i) => i.kind === "aisle").sort((x, y) => x.gap - y.gap);
+    const others = issues.filter((i) => i.kind !== "aisle");
+    const issueItem = (is) => h("li", {}, h("button", { class: `issue${is.level === "warn" ? " issue-warn" : ""}`, onclick: () => pick(is) }, icon("warning", 15), h("span", {}, h("b", {}, is.level === "error" ? "오류 · " : "주의 · "), is.text)));
+    const aisleGroup = aisles.length === 1 ? h("ul", { class: "issue-list" }, issueItem(aisles[0]))
+      : aisles.length ? h("div", { class: "issue-group" },
+        h("div", { class: "issue-group-head" }, icon("warning", 15), h("b", {}, "통로가 좁은 곳"), h("span", { class: "num" }, `${aisles.length}`)),
+        h("p", { class: "issue-group-rule" }, "한 사람만 겨우 지나가요. 0.9m 이상, 붐비면 1.2m를 권장해요."),
+        h("ul", { class: "issue-rows" }, aisles.map((is) => h("li", {}, h("button", { class: `issue-row${is.ids.includes(selected) ? " is-on" : ""}`, title: "누르면 그 매대를 선택해요", onclick: () => pick(is) },
+          h("span", { class: "issue-row-name" }, `${is.pair} 사이`), h("span", { class: "num issue-row-w" }, `${is.width}m`))))),
+      ) : null;
     const issueSection = h("div", { class: "section" },
       h("div", { class: "section-head" }, h("h3", { class: "t-h3" }, "확인할 것"), issues.length ? h("span", { class: "badge badge-neutral num" }, `${issues.length}`) : null),
       issues.length
-        ? h("ul", { class: "issue-list" }, issues.map((is) => h("li", {}, h("button", { class: `issue${is.level === "warn" ? " issue-warn" : ""}`, onclick: () => { if (is.ids[0]) { selected = is.ids[0]; renderAll(); } } }, icon("warning", 15), h("span", {}, h("b", {}, is.level === "error" ? "오류 · " : "주의 · "), is.text)))))
+        ? h("div", { class: "issue-stack" }, others.length ? h("ul", { class: "issue-list" }, others.map(issueItem)) : null, aisleGroup)
         : h("p", { class: "t-small", style: { display: "flex", gap: "6px", alignItems: "center" } }, icon("check-circle", 15), "겹침·막힌 통로가 없어요."),
     );
     if (!el) {

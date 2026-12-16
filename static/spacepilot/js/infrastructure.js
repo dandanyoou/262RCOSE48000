@@ -182,8 +182,8 @@ export function addInfrastructure(root,lots,radius) {
       part(.21,.025,.025,lx+.08*road.dx,.7,lz+.08*road.dz,steel,angle);
       const lit=buildingSeed(x+':lit:'+z)>.55;
       part(.15,.025,.07,lx+.15*road.dx,.685,lz+.15*road.dz,lit?bulbLit:streetBulb,angle);
-      const halo=new THREE.Sprite(lit?haloLit:haloMat);halo.scale.setScalar(.42);halo.position.set(lx+.15*road.dx,.67,lz+.15*road.dz);g.add(halo);(lit?litGlows:glows).push(halo);
-      const pool=new THREE.Mesh(poolGeo,lit?poolLit:poolMat);pool.rotation.x=-Math.PI/2;pool.position.set(lx+.15*road.dx,.018,lz+.15*road.dz);pool.renderOrder=2;g.add(pool);(lit?litGlows:glows).push(pool);
+      const halo=new THREE.Sprite(lit?haloLit:haloMat);halo.scale.setScalar(.42);halo.position.set(lx+.15*road.dx,.67,lz+.15*road.dz);g.add(halo);halo.userData.noMerge=true;(lit?litGlows:glows).push(halo);
+      const pool=new THREE.Mesh(poolGeo,lit?poolLit:poolMat);pool.rotation.x=-Math.PI/2;pool.position.set(lx+.15*road.dx,.018,lz+.15*road.dz);pool.renderOrder=2;pool.userData.noMerge=true;g.add(pool);(lit?litGlows:glows).push(pool);
     } else if(buildingSeed(x+':bed:'+z)>.42) {
       const w=.38,d=.18;
       const corners=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([sx,sz])=>[x+road.dx*sx*w/2-road.dz*sz*d/2,z+road.dz*sx*w/2+road.dx*sz*d/2]);

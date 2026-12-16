@@ -6,7 +6,7 @@ import { THREE, createStage, buildStore, addStudioLights, storeView } from "./mi
 import { LAYOUTS, ELEMENT_KINDS } from "./data.js";
 import { h, icon, segmented, openModal, reducedMotion, toast } from "./ui.js";
 import { store, persistBuyer, emit, on } from "./store.js";
-import { popupEvent } from "./missions.js";
+import { popupEvent, missionsDone, markMission } from "./missions.js";
 
 const el = (id, kind, label, x, y, w, hh, rot = 0) => ({ id, kind, label, x, y, w, h: hh, rot });
 
@@ -82,7 +82,7 @@ const POPUP_INTERIORS = {
   p05: ["gallery", { exp: "필름 카메라 전시", exp2: "촬영 스튜디오", photo: "현장 인화 존", main: "필름 굿즈" }],
   p06: ["studio", { photo: "그린 포토존", main: "식물 진열 서가", exp: "분갈이 체험 테이블", wall: "화분·도구 진열대" }],
   p07: ["gallery", { exp: "빛의 방", exp2: "소리의 방", photo: "엔딩 포토존", main: "전시 굿즈" }],
-  p08: ["shop", { photo: "대형 곰돌이 포토존", main: "한정판 문구", wall: "스티커 벽", exp: "스탬프 투어 데스크" }],
+  p08: ["shop", { photo: "대형 캐릭터 포토존", main: "한정판 문구", wall: "스티커 벽", exp: "스탬프 투어 데스크" }],
   p09: ["gallery", { exp: "90년대 아카이브", exp2: "한정 발매 존", photo: "스니커 월 포토존", main: "발매 카운터" }],
   p10: ["food", { photo: "테이블 포토존", main: "셰프 오픈 키친", exp: "코스 테이블 A", exp2: "코스 테이블 B" }],
   p11: ["studio", { photo: "캔들 포토존", main: "시즌 향 진열", exp: "원데이 클래스 테이블", wall: "캔들 진열대" }],
@@ -205,8 +205,6 @@ function model3d(host, layout, { onHover, onPick, large, event }) {
   stage.controls.enableDamping = false;
   const lights = addStudioLights(stage.scene, Math.max(layout.width, layout.height) * 1.1);
   lights.sun.shadow.mapSize.set(1024, 1024);
-  stage.renderer.toneMapping = THREE.LinearToneMapping;
-  stage.renderer.toneMappingExposure = 1.05;
   const model = buildStore(layout);
   stage.scene.add(model.root);
   stage.labels.cull = true;
@@ -278,7 +276,7 @@ export function interiorView(p, { large = false, mode = "3d", layer } = {}) {
   const resetBtn = h("button", { type: "button", class: "icon-btn ix-reset", "aria-label": "처음 시점으로", title: "처음 시점으로" }, icon("restart", 15));
   resetBtn.addEventListener("click", () => view?.reset?.());
 
-  const doneSet = () => new Set((store.buyer.missions[p.id] || []).filter((id) => missions.some((m) => m.id === id)));
+  const doneSet = () => missionsDone(p, event);
   const state = () => ({ layer: curLayer, done: doneSet() });
 
   const hover = (id) => {
@@ -327,11 +325,7 @@ export function interiorView(p, { large = false, mode = "3d", layer } = {}) {
 
   // ── 미션 패널: 이벤트 카드(진행도·리워드) + 구역별 미션 ──
   function setDone(id, ok) {
-    const next = doneSet();
-    if (ok) next.add(id); else next.delete(id);
-    store.buyer.missions[p.id] = [...next];
-    persistBuyer();
-    emit("missions", p.id);
+    const next = markMission(p, event, id, ok);
     if (!ok) return;
     if (next.size === missions.length) toast(`미션 완료! 리워드가 열렸어요 — ${event.reward}`, { tone: "success", duration: 3600 });
     else toast(`스탬프 ${next.size}/${missions.length} · 데모 인증`, { duration: 1800 });

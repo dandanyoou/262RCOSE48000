@@ -116,7 +116,7 @@ img { max-width: 100%; display: block; }
 .mode-switch button[aria-selected="true"] { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-1); }
 
 main { min-height: calc(100vh - var(--topbar)); outline: none; }
-.page { animation: page-in var(--t-panel) var(--ease) both; }
+.page { animation: page-in var(--t-panel) var(--ease) backwards; } /* both로 두면 끝난 뒤에도 transform이 남아 모바일의 fixed 목록 시트가 56px 떠 버린다 */
 @keyframes page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* ── 버튼 ── */
@@ -362,3 +362,13 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
 .tour-table td.is-good { color: var(--sage); background: var(--sage-soft); }
 .tour-table td.is-bad { color: var(--danger); background: var(--danger-soft); }
 .tour-prepping { margin: 4px 0 0; color: var(--accent-ink); }
+
+
+/* ── 앱(설치형) ── */
+.install-btn { gap: 6px; }
+.install-btn[hidden] { display: none; }
+@media (max-width: 760px) { .install-btn { padding: 0 10px; font-size: 12px; } }
+/* 홈 화면에서 연 앱: 노치·홈 막대 자리를 비우고, 발표용 버튼은 감춘다 */
+html[data-app="installed"] .topbar { padding-top: env(safe-area-inset-top); height: calc(var(--topbar) + env(safe-area-inset-top)); }
+html[data-app="installed"] .tour-btn, html[data-app="installed"] .install-btn { display: none; }
+html[data-app="installed"] body { overscroll-behavior-y: none; -webkit-tap-highlight-color: transparent; }
