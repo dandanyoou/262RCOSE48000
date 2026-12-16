@@ -1,5 +1,6 @@
 import io
 import json
+import os
 
 import pytest
 
@@ -39,8 +40,14 @@ def _upload(client, **overrides):
 
 
 def test_index_loads(client):
-    resp = client.get("/")
+    resp = client.get("/venues")
     assert resp.status_code == 200
+
+
+def test_root_redirects_to_spacepilot_design(client):
+    resp = client.get("/")
+    assert resp.status_code == 302
+    assert resp.headers["Location"].endswith("/static/spacepilot/index.html")
 
 
 def test_upload_missing_fields_shows_error(client):
@@ -106,3 +113,69 @@ def test_compare_requires_both_simruns_done(client):
     resp = client.get("/compare")
     assert resp.status_code == 200
     assert "비교할 SimRun".encode("utf-8") in resp.data
+
+
+DESIGN = {"id": "A", "name": "A안 · 현재 배치", "venueName": "테스트 팝업", "width": 20, "height": 10,
+          "elements": [{"id": "e1", "kind": "experience", "label": "체험존", "x": 6.5, "y": 3, "w": 3, "h": 2, "rot": 0}]}
+
+
+def _save_design(client, slot="A", **backend_overrides):
+    backend = dict(SIMPLE_LAYOUT, **backend_overrides)
+    return client.put(f"/api/layouts/{slot}", json={"design": DESIGN, "backend": backend})
+
+
+def test_api_layouts_empty_then_saved(client):
+    assert client.get("/api/layouts").get_json() == {"layouts": {}}
+    resp = _save_design(client)
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["slot"] == "A" and body["version"] == 1
+    layouts = client.get("/api/layouts").get_json()["layouts"]
+    assert layouts["A"]["design"]["elements"][0]["label"] == "체험존"
+
+
+def test_api_save_updates_same_row_and_replaces_booths(client):
+    _save_design(client)
+    two_booths = SIMPLE_LAYOUT["booths"] + [{"name": "부스2", "x": 12, "y": 2, "w": 2, "h": 2, "stay_type": "판매형"}]
+    body = _save_design(client, booths=two_booths).get_json()
+    assert body["version"] == 2
+    assert body["server_id"] == 1
+    page = client.get("/layouts/1")
+    assert "부스2" in page.get_data(as_text=True)
+
+
+def test_api_save_rejects_bad_payload(client):
+    assert client.put("/api/layouts/A", json={"design": DESIGN}).status_code == 400
+    assert client.put("/api/layouts/A", json={"design": DESIGN, "backend": {"nope": 1}}).status_code == 400
+    assert client.put("/api/layouts/Z", json={"design": DESIGN, "backend": SIMPLE_LAYOUT}).status_code == 404
+
+
+def test_api_simrun_runs_backend_simulation(client):
+    _save_design(client)
+    resp = client.post("/api/layouts/A/simruns", json={"visitor_count": 30})
+    assert resp.status_code == 202
+    body = resp.get_json()
+    assert body["status_url"].endswith(f"/simruns/{body['simrun_id']}.json")
+
+
+def test_api_simrun_without_layout_is_404(client):
+    assert client.post("/api/layouts/B/simruns", json={}).status_code == 404
+
+
+def test_api_floor_image_upload_and_remove(client):
+    _save_design(client)
+    resp = client.post("/api/layouts/A/floor-image", data={"image": (io.BytesIO(b"fakepng"), "plan.png")},
+                       content_type="multipart/form-data")
+    assert resp.status_code == 200
+    url = resp.get_json()["floor_image_url"]
+    assert url.endswith("plan.png")
+    saved = os.path.join(app_module.app.static_folder, "uploads", url.rsplit("/", 1)[-1])
+    os.remove(saved)  # 테스트가 실제 static/uploads에 남긴 파일 정리
+    bad = client.post("/api/layouts/A/floor-image", data={"image": (io.BytesIO(b"x"), "plan.gif")},
+                      content_type="multipart/form-data")
+    assert bad.status_code == 400
+    assert client.delete("/api/layouts/A/floor-image").get_json()["floor_image_url"] is None
+
+
+def test_api_scans_lists_sessions(client):
+    assert client.get("/api/scans").get_json() == {"scans": []}

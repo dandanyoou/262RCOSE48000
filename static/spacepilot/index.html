@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>SpacePilot</title>
+  <meta name="description" content="팝업스토어 공간을 미니어처로 탐색하고 설계하는 SpacePilot UI 프로토타입">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/seller.css">
+  <link rel="stylesheet" href="css/seller-sub.css">
+  <link rel="stylesheet" href="css/buyer.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">본문으로 건너뛰기</a>
+  <header class="topbar">
+    <a class="brand" href="#/seller" id="brand"></a>
+    <nav class="subnav" id="subnav" aria-label="화면 이동"></nav>
+    <div class="topbar-right">
+      <span class="demo-pill" title="화면의 모든 수치와 팝업 정보는 시연용 예시입니다">프로토타입 · 데모 데이터</span>
+      <div class="mode-switch" role="tablist" aria-label="사용자 모드" id="mode-switch">
+        <button role="tab" data-mode="seller" aria-selected="true">판매자</button>
+        <button role="tab" data-mode="buyer" aria-selected="false">구매자</button>
+      </div>
+    </div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+  <noscript>이 프로토타입은 JavaScript가 필요합니다.</noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

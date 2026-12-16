@@ -51,8 +51,14 @@ def create_app(database_uri=None):
 
     with app.app_context():
         db.create_all()
+        _add_missing_columns()
 
     @app.route("/")
+    def home():
+        """SpacePilot 디자인이 메인 화면. 예전 서버 렌더링 화면은 /venues 아래에 남겨 둔다."""
+        return redirect(url_for("static", filename="spacepilot/index.html"))
+
+    @app.route("/venues")
     def index():
         venues = Venue.query.order_by(Venue.created_at.desc()).all()
         return render_template("index.html", venues=venues)
@@ -241,7 +247,154 @@ def create_app(database_uri=None):
                 payload["mesh_method"] = scan.mesh_method
         return jsonify(payload)
 
+    # ── SpacePilot 디자인용 JSON API ─────────────────────────────────────
+    # 디자인(static/spacepilot)은 A/B 두 슬롯의 배치안을 편집한다. 슬롯마다
+    # 가장 최근 Layout 한 행을 "현재 배치안"으로 쓰고, 편집할 때마다 같은 행을
+    # 갱신한다(version 증가). 시뮬레이션·스캔은 기존 백엔드 로직을 그대로 쓴다.
+
+    def _slot_layout(slot):
+        return Layout.query.filter_by(slot=slot).order_by(Layout.id.desc()).first()
+
+    def _design_payload(layout):
+        return {
+            "slot": layout.slot,
+            "server_id": layout.id,
+            "version": layout.version,
+            "design": json.loads(layout.design_json) if layout.design_json else None,
+            "floor_image_url": url_for("static", filename=f"uploads/{layout.floor_image_filename}")
+            if layout.floor_image_filename
+            else None,
+            "updated_at": (layout.updated_at or layout.created_at).isoformat() if (layout.updated_at or layout.created_at) else None,
+        }
+
+    def _check_slot(slot):
+        if slot not in SLOTS:
+            abort(404)
+
+    @app.route("/api/layouts")
+    def api_layouts():
+        out = {}
+        for slot in SLOTS:
+            layout = _slot_layout(slot)
+            if layout and layout.design_json:
+                out[slot] = _design_payload(layout)
+        return jsonify({"layouts": out})
+
+    @app.route("/api/layouts/<slot>", methods=["PUT"])
+    def api_save_layout(slot):
+        _check_slot(slot)
+        body = request.get_json(silent=True) or {}
+        design = body.get("design")
+        backend = body.get("backend")
+        if not isinstance(design, dict) or not isinstance(backend, dict):
+            return jsonify({"error": "design과 backend 배치 데이터가 모두 필요합니다."}), 400
+        try:
+            (width, height), (ex, ey), (xx, xy), booths = parse_layout_json(backend)
+        except (LayoutImportError, ValueError, KeyError, TypeError) as e:
+            return jsonify({"error": f"배치를 읽지 못했습니다: {e}"}), 400
+
+        venue_name = str(backend.get("venue", {}).get("name") or design.get("venueName") or "SpacePilot 프로젝트")[:200]
+        layout_name = str(design.get("name") or f"{slot}안")[:200]
+
+        layout = _slot_layout(slot)
+        if layout is None:
+            venue = Venue(name=venue_name, width=width, height=height)
+            db.session.add(venue)
+            db.session.flush()
+            layout = Layout(venue_id=venue.id, slot=slot, name=layout_name, version=1,
+                            entrance_x=ex, entrance_y=ey, exit_x=xx, exit_y=xy)
+            db.session.add(layout)
+            db.session.flush()
+        else:
+            layout.venue.name, layout.venue.width, layout.venue.height = venue_name, width, height
+            layout.name = layout_name
+            layout.entrance_x, layout.entrance_y, layout.exit_x, layout.exit_y = ex, ey, xx, xy
+            layout.version = (layout.version or 1) + 1
+            Booth.query.filter_by(layout_id=layout.id).delete()
+
+        layout.design_json = json.dumps(design, ensure_ascii=False)
+        layout.updated_at = now()
+        for b in booths:
+            db.session.add(Booth(layout_id=layout.id, name=b["name"], x=b["x"], y=b["y"], w=b["w"], h=b["h"], stay_type=b["stay_type"]))
+        db.session.commit()
+        return jsonify(_design_payload(layout))
+
+    @app.route("/api/layouts/<slot>/floor-image", methods=["POST", "DELETE"])
+    def api_floor_image(slot):
+        _check_slot(slot)
+        layout = _slot_layout(slot)
+        if layout is None:
+            return jsonify({"error": "먼저 배치안을 저장해야 도면을 올릴 수 있습니다."}), 404
+        if request.method == "DELETE":
+            layout.floor_image_filename = None
+            db.session.commit()
+            return jsonify(_design_payload(layout))
+        image = request.files.get("image")
+        if not image or not image.filename:
+            return jsonify({"error": "도면 이미지 파일이 없습니다."}), 400
+        ext = image.filename.rsplit(".", 1)[-1].lower() if "." in image.filename else ""
+        if ext not in ALLOWED_IMAGE_EXT:
+            return jsonify({"error": "평면도 이미지는 png/jpg/jpeg/webp만 지원합니다."}), 400
+        filename = f"{uuid.uuid4().hex}_{secure_filename(image.filename) or 'floor.' + ext}"
+        image.save(os.path.join(upload_dir, filename))
+        layout.floor_image_filename = filename
+        db.session.commit()
+        return jsonify(_design_payload(layout))
+
+    @app.route("/api/layouts/<slot>/simruns", methods=["POST"])
+    def api_create_simrun(slot):
+        _check_slot(slot)
+        layout = _slot_layout(slot)
+        if layout is None:
+            return jsonify({"error": "저장된 배치안이 없습니다."}), 404
+        body = request.get_json(silent=True) or {}
+        try:
+            visitor_count = int(body.get("visitor_count", 500))
+        except (TypeError, ValueError):
+            visitor_count = 500
+        visitor_count = max(10, min(visitor_count, 5000))
+        simrun = SimRun(layout_id=layout.id, visitor_count=visitor_count, status="pending")
+        db.session.add(simrun)
+        db.session.commit()
+        threading.Thread(target=_execute_simrun, args=(app, simrun.id), daemon=True).start()
+        return jsonify({
+            "simrun_id": simrun.id,
+            "layout_version": layout.version,
+            "status_url": url_for("simrun_status_json", simrun_id=simrun.id),
+            "page_url": url_for("view_simrun", simrun_id=simrun.id),
+        }), 202
+
+    @app.route("/api/scans")
+    def api_scans():
+        scans = ScanSession.query.order_by(ScanSession.created_at.desc()).limit(20).all()
+        return jsonify({"scans": [
+            {"id": s.id, "name": s.name, "status": s.status, "point_count": s.point_count,
+             "created_at": s.created_at.isoformat() if s.created_at else None}
+            for s in scans
+        ]})
+
     return app
+
+
+SLOTS = ("A", "B")
+
+
+def _add_missing_columns():
+    """create_all()은 이미 있는 테이블에 새 컬럼을 추가하지 않는다. 마이그레이션
+    도구를 들이기 전까지, 이 프로젝트에서 나중에 추가한 nullable 컬럼만 여기서
+    ALTER TABLE로 채운다 (SQLite·Postgres 모두 동작)."""
+    from sqlalchemy import inspect, text
+
+    wanted = {"layout": {"slot": "VARCHAR(10)", "design_json": "TEXT", "updated_at": "TIMESTAMP"}}
+    insp = inspect(db.engine)
+    with db.engine.begin() as conn:
+        for table, cols in wanted.items():
+            if not insp.has_table(table):
+                continue
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in cols.items():
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def _layout_geometry(layout):
