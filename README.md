@@ -1,16 +1,19 @@
-# 로도 (SpacePilot) — 행사 부스 배치 혼잡 사전 시뮬레이션
+# 어딧 (AUDIT) — 성수 팝업스토어 공간 시뮬레이션·가이드
 
-행사장 배치도를 올리면 가상 방문객이 공간을 돌아다니며 혼잡 구간과 체류시간을
-계산하고, 배치안 두 개를 오픈 전에 나란히 비교해주는 서비스의 PoC 버전입니다.
+**배포 사이트:** https://spacepilot-seongsu.vercel.app
 
-설계 배경과 결정 사항은 `/office-hours`, `/plan-eng-review`로 정리한 설계
-문서를 참고하세요 (팀 채널에 공유 예정). 여기서는 당장 돌려보는 방법만 다룹니다.
+구매자는 성수 팝업스토어들을 위에서 둘러보고 매장 안으로 걸어 들어가 볼 수 있고,
+판매자는 매장 배치를 설계한 뒤 가상 방문객 시뮬레이션으로 혼잡 구간과 체류시간을
+미리 확인하고 배치안 두 개를 오픈 전에 나란히 비교할 수 있습니다.
+(배포 사이트는 시연 모드 프로토타입이며 데모 데이터로 동작합니다.)
+
+이전 이름은 로도(SpacePilot)였고, 2026-12-16에 어딧으로 바꿨습니다.
 
 ## 시작하기
 
 ```bash
-git clone https://github.com/dandanyoou/rodo.git
-cd rodo
+git clone https://github.com/dandanyoou/262RCOSE48000.git
+cd 262RCOSE48000
 python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
