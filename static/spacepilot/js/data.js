@@ -30,6 +30,9 @@ export const ELEMENT_KINDS = {
   counter: { label: "판매대", icon: "counter", size: [3, 1], hint: "평균 체류 약 1분 30초 · 길이 1m당 1명 남짓 동시 응대" },
   experience: { label: "체험존", icon: "experience", size: [3, 2.4], hint: "평균 체류 약 4분 · 면적 1.6㎡당 1명 동시 이용" },
   photo: { label: "포토존", icon: "photo", size: [2.4, 1.4], hint: "평균 체류 약 1분 · 한 번에 1~2팀" },
+  rack: { label: "행거", icon: "rack", size: [1.8, 0.6], hint: "옷을 거는 행거 · 앞뒤에서 고르니 양쪽에 통로를 두세요" },
+  table: { label: "진열 테이블", icon: "table", size: [1.6, 1], hint: "상품을 펼쳐 두는 낮은 테이블 · 사방에서 둘러봐요" },
+  shelf: { label: "벽 선반", icon: "shelf", size: [2.4, 0.45], hint: "벽에 붙이는 진열장 · 앞쪽 한 면에서만 봐요" },
   fixture: { label: "고정 시설물", icon: "fixture", size: [0.8, 0.8], hint: "기둥·창고처럼 방문자가 지나갈 수 없는 곳" },
 };
 
@@ -81,9 +84,9 @@ export const LAYOUTS = {
 // 방문객 유형. 선호도는 구역 종류별 방문 가중치, patience는 대기를 견디는 시간(초).
 // 근거가 없는 추정치라 personas.evidence_logs(개발 가이드 4절)가 0인 상태에 해당한다.
 export const PERSONAS = {
-  browse: { label: "둘러보기형", desc: "포토존과 진열 위주로 짧게 머뭅니다", color: "#8C8579", prefer: { photo: 3, counter: 1.4, experience: 0.6 }, stops: [2, 4], dwell: 0.75, patience: 70, speed: 1.15 },
-  experience: { label: "체험형", desc: "체험존에 오래 머물고 대기도 잘 견딥니다", color: "#4E5BC6", prefer: { experience: 3, photo: 1, counter: 0.8 }, stops: [2, 3], dwell: 1.3, patience: 240, speed: 0.95 },
-  buy: { label: "구매형", desc: "판매대와 계산대를 중심으로 움직입니다", color: "#5E8B74", prefer: { counter: 3, experience: 0.8, photo: 0.5 }, stops: [2, 3], dwell: 1, patience: 140, speed: 1.05 },
+  browse: { label: "둘러보기형", desc: "포토존과 진열 위주로 짧게 머뭅니다", color: "#8C8579", prefer: { photo: 3, counter: 1.4, experience: 0.6, rack: 1.4, table: 1.6, shelf: 1 }, stops: [2, 4], dwell: 0.75, patience: 70, speed: 1.15 },
+  experience: { label: "체험형", desc: "체험존에 오래 머물고 대기도 잘 견딥니다", color: "#4E5BC6", prefer: { experience: 3, photo: 1, counter: 0.8, rack: 0.8, table: 1, shelf: 0.6 }, stops: [2, 3], dwell: 1.3, patience: 240, speed: 0.95 },
+  buy: { label: "구매형", desc: "판매대와 계산대를 중심으로 움직입니다", color: "#5E8B74", prefer: { counter: 3, experience: 0.8, photo: 0.5, rack: 2.4, table: 2, shelf: 1.8 }, stops: [2, 3], dwell: 1, patience: 140, speed: 1.05 },
 };
 
 export const DEFAULT_SIM = {

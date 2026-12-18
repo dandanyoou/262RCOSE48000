@@ -30,6 +30,25 @@ class ScanSession(db.Model):
     finished_at = db.Column(db.DateTime, nullable=True)
 
 
+class TrackSession(db.Model):
+    """매장 영상 -> 사람 추적·동선 기록. 결과 파일(영상·동선 지도·좌표)은
+    instance/track_out/<id>/에 두고, 여기에는 진행 상태와 요약만 남긴다."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False)
+    video_filename = db.Column(db.String(300), nullable=False)
+    staff_color = db.Column(db.String(20), nullable=True)   # 이 색 상의를 직원으로 본다 (없으면 구분 안 함)
+    status = db.Column(db.String(20), default="pending")  # pending/running/done/failed
+    stage = db.Column(db.String(20), nullable=True)       # detect/clean/look/render — 스크립트가 알려주는 단계
+    progress = db.Column(db.Float, default=0.0)           # 그 단계 안에서 0~1
+    error = db.Column(db.Text, nullable=True)
+    summary_json = db.Column(db.Text, nullable=True)
+    # 영상과 도면의 맞춤점 {slot, image_points, floor_points} — 동선을 도면 좌표로 옮길 때 쓴다
+    calibration_json = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=now)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+
 class Venue(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(200), nullable=False)
@@ -101,6 +120,8 @@ class SimResult(db.Model):
     # [{"x":.., "y":.., "density":..}, ...] — 캔버스 히트맵 렌더링용 원본 셀
     heatmap_cells_json = db.Column(db.Text, nullable=False, default="[]")
     cell_size = db.Column(db.Float, nullable=False, default=1.0)
+    # 사람별 궤적 {"every_s", "agents": [[[t, x, y], ...], ...]} — 실측 동선과 견주는 데 쓴다
+    tracks_json = db.Column(db.Text, nullable=True)
 
 
 # FieldLog / Accuracy / SegmentWeight: schema only for PoC round 1 (D1) —

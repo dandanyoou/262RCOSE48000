@@ -116,8 +116,8 @@ const kindOf = (e) => (e.kind === "counter" && e.label === "계산대" ? "계산
 const iconOf = (e) => ELEMENT_KINDS[e.kind]?.icon || "dot";
 
 // ── 평면도 (SVG) ──────────────────────────────────────────────────────────
-const PLAN_FILL = { entrance: "#4E5BC6", exit: "#5E8B74", counter: "#E6D6BF", experience: "#DCE3EE", photo: "#EFD3CB", fixture: "#B9B3A8" };
-const PLAN_STROKE = { counter: "#C9AE8A", experience: "#AEBBD0", photo: "#D7AA9E", fixture: "#9C968B" };
+const PLAN_FILL = { entrance: "#4E5BC6", exit: "#5E8B74", counter: "#E6D6BF", experience: "#DCE3EE", photo: "#EFD3CB", fixture: "#B9B3A8", rack: "#DCE6DE", table: "#E9DCC6", shelf: "#DAD4CA" };
+const PLAN_STROKE = { counter: "#C9AE8A", experience: "#AEBBD0", photo: "#D7AA9E", fixture: "#9C968B", rack: "#8FA898", table: "#BFA27C", shelf: "#9C968B" };
 
 function planSvg(layout, { onHover, onPick, event }) {
   const NS = "http://www.w3.org/2000/svg";

@@ -22,6 +22,7 @@ def test_run_simulation_returns_expected_shape():
         "overall_congestion_score",
         "heatmap_cells",
         "cell_size",
+        "tracks",
     }
     assert set(r["booth_stats"].keys()) == {1, 2}
     for stats in r["booth_stats"].values():
@@ -94,3 +95,20 @@ def test_heatmap_cells_have_positive_density_and_match_cell_size():
     for cell in r["heatmap_cells"]:
         assert cell["density"] > 0
         assert {"x", "y", "density"} <= set(cell.keys())
+
+
+# Regression: 매대가 빽빽한 영상 매장(A안)에서 서버 시뮬레이션 방문자 300명 중 295명이
+# 매대에 막혀 30분 상한까지 제자리에 있었다. 목표로 곧장 걷다가 사이의 매대에 밀려나기만
+# 하고 돌아갈 길을 찾지 못했다. 실측 vs 예측 비교가 이 궤적을 쓰므로 결과가 무의미해졌다.
+# Found by /qa on 2026-12-11
+def test_agents_walk_around_a_wall_and_leave():
+    wall = _booth(1, 8, 1, w=1, h=8)           # 입구와 안쪽 매대 사이를 거의 막는 긴 벽 매대 (위아래 1m만 열림)
+    inner = _booth(2, 14, 4, w=2, h=2)
+    r = run_simulation(None, _layout(), [wall, inner], visitor_count=40, seed=5, track_limit=40, max_seconds=1800)
+    paths = r["tracks"]["agents"]
+    left = [p for p in paths if p[-1][0] < 1790]
+    assert len(left) >= 38, f"{40 - len(left)}명이 끝까지 못 나갔다"
+    assert r["booth_stats"][2]["visit_ratio"] > 0.3            # 벽 너머 매대에도 실제로 간다
+    for p in paths:                                             # 벽 매대를 뚫고 지나가지 않는다
+        for _, x, y in p:
+            assert not (8.15 < x < 8.85 and 1.15 < y < 8.85)

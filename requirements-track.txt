@@ -1,0 +1,4 @@
+# 동선 스캔(사람 추적)용. 무거워서(torch) 웹앱 requirements.txt와 나눴다.
+# torch/torchvision은 Dockerfile에서 CPU 전용 휠로 먼저 깐다 (GPU 휠은 수 GB).
+ultralytics>=8.3,<9
+lap>=0.5

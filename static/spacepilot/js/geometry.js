@@ -88,12 +88,12 @@ export function wallOf(e, W, H) {
 }
 
 export const DOOR_KINDS = new Set(["entrance", "exit"]);
-export const ZONE_KINDS = new Set(["counter", "experience", "photo"]);
+export const ZONE_KINDS = new Set(["counter", "experience", "photo", "rack", "table", "shelf"]);
 
 // 기존 Flask 백엔드(/layouts/upload) 단순 스키마로 변환. 회전은 백엔드가
 // 아직 지원하지 않아 축 정렬 외접 사각형으로 근사한다.
 export function toBackendLayout(layout) {
-  const stay = { counter: "판매형", experience: "체험형", photo: "체험형", fixture: "관람형" };
+  const stay = { counter: "판매형", experience: "체험형", photo: "체험형", fixture: "관람형", rack: "판매형", table: "판매형", shelf: "판매형" };
   const ent = layout.elements.find((e) => e.kind === "entrance");
   const ex = layout.elements.find((e) => e.kind === "exit");
   return {

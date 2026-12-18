@@ -75,7 +75,7 @@ export function recommend(ra, rb) {
   return { pick, other, gains: gains.slice(0, 4), costs: costs.slice(0, 2) };
 }
 
-export function mount(root) {
+export function mount(root, params = {}) {
   const S = store.seller;
   let alive = true;
   let syncCams = true;
@@ -132,7 +132,7 @@ export function mount(root) {
     if (!api.online) return;
     const ra = S.serverRuns.A, rb = S.serverRuns.B;
     const both = ra?.status === "done" && rb?.status === "done";
-    serverPanel.replaceChildren(
+    serverPanel.replaceChildren(...[
       h("div", { class: "section-head" },
         h("h2", { class: "t-h3" }, "서버 엔진으로 비교 (DB 기록)"),
         both ? h("a", { class: "btn btn-ghost btn-sm", href: `/compare?a=${ra.simrunId}&b=${rb.simrunId}`, target: "_blank", rel: "noopener" }, "히트맵으로 자세히 비교", icon("arrow-right", 14)) : null,
@@ -142,7 +142,7 @@ export function mount(root) {
         return a === b ? "두 배치안의 전체 혼잡도 점수가 같아요." : `서버 엔진 기준 ${a < b ? "A" : "B"}안이 덜 붐벼요 (점수가 낮을수록 여유).`;
       })()) : null,
       h("div", { class: "cmp-server-cols" }, ...IDS.map((id) => h("div", {}, h("p", { class: "t-overline" }, `${id}안`), serverResultSection(id, { compact: true })))),
-    );
+    ].filter(Boolean)); // replaceChildren은 null을 "null" 글자로 넣는다
   }
   renderServer();
 
@@ -164,7 +164,7 @@ export function mount(root) {
     const view = storeView(layout.width, layout.height, { aspect: 1.5 });
     const stage = createStage(stageEl, { position: view.position, target: view.target, minDistance: view.distance * 0.45, maxDistance: view.distance * 1.6, maxPolar: 1.25 });
     addStudioLights(stage.scene, Math.max(layout.width, layout.height));
-    const model = buildStore(layout, { floorImage: id === S.activeLayout ? S.floorImage?.url : null });
+    const model = buildStore(layout, { floorImage: S.floorImages[id]?.url });
     stage.scene.add(model.root);
     const peakLabel = h("div", { class: "cmp-peak-label" });
     const peakPos = model.toWorld(0, 0, 1.9);
@@ -440,7 +440,7 @@ export function mount(root) {
   for (const id of IDS) if (resultStatus(id) !== "none") attach(id, S.results[id]);
   refreshStale();
   setTime(0);
-  runMissing(false);
+  runMissing(params.rerun === "1"); // 시연 모드는 설정을 바꾼 뒤 ?rerun=1로 열어 지난 결과를 새로 계산한다
   if (reducedMotion()) syncChip.title = "모션 감소 설정: 카메라 이동은 즉시 적용돼요";
 
   return () => {

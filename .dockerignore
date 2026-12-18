@@ -4,3 +4,12 @@ __pycache__/
 rodo.db
 .git/
 .gstack/
+.claude/
+.pytest_cache/
+.env
+# 로컬 데이터 — 올린 영상(스톡·개인 영상 포함)과 추적 결과는 이미지에 넣지 않는다
+instance/
+static/uploads/
+prototypes/.venv312/
+prototypes/*.pt
+prototypes/tracking_out/

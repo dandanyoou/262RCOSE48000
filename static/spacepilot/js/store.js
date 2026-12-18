@@ -5,7 +5,7 @@
 // DB에 기록)을 함께 돌린다. 구매자 쪽은 아직 회원 API가 없어 localStorage에 남는다.
 
 import { DEFAULT_SIM, LAYOUTS } from "./data.js";
-import { storage } from "./ui.js";
+import { storage, toast } from "./ui.js";
 import { api } from "./api.js";
 import { toBackendLayout } from "./geometry.js";
 
@@ -19,14 +19,16 @@ export const store = {
     // layoutId → { result, settingsKey, layoutVersion }
     results: {},
     layoutVersion: { A: 1, B: 1 },
-    floorImage: null, // { url, name, w, h } 업로드한 도면 (object URL)
-    scan: null, // 스캔 결과를 배치 편집에 넘길 때 { width, height }
+    floorImages: {}, // slot → { url, name, w, h } 배치안마다 따로 깐 도면 이미지
     progress: { space: true, layout: true, simulate: false, compare: false },
     // 서버 저장 상태: offline(서버 없음) | saved | saving | error
     sync: { state: "offline", error: null, at: null },
     serverId: {}, // slot → Layout.id
+    serverVersion: {}, // slot → 이 창이 마지막으로 서버와 맞춘 버전 (저장할 때 base_version으로 보낸다)
     // slot → { status, simrunId, layoutVersion, result, error }
     serverRuns: {},
+    // "트랙:슬롯:배치버전:방문자" → 실측 vs 예측 결과. 시연 준비에서 미리 계산해 두면 배치 추천 화면이 바로 보여 준다.
+    trackCompares: {},
   },
   buyer: {
     saved: new Set(storage.get("saved", ["p02"])),
@@ -90,7 +92,8 @@ export async function hydrate() {
     if (row?.design) {
       S.layouts[slot] = { ...S.layouts[slot], ...row.design, id: slot, updatedAt: Date.parse(row.updated_at) || Date.now() };
       S.serverId[slot] = row.server_id;
-      if (row.floor_image_url && slot === S.activeLayout) S.floorImage = { url: row.floor_image_url, name: row.floor_image_url.split("/").pop().replace(/^[0-9a-f]{32}_/, ""), w: 0, h: 0, server: true };
+      S.serverVersion[slot] = row.version;
+      if (row.floor_image_url) S.floorImages[slot] = { url: row.floor_image_url, name: row.floor_image_url.split("/").pop().replace(/^[0-9a-f]{32}_/, ""), w: 0, h: 0, server: true };
     } else {
       await saveNow(slot);
     }
@@ -99,16 +102,45 @@ export async function hydrate() {
 }
 
 const timers = {};
-export async function saveNow(slot) {
-  if (!api.online) return;
+// 한 창의 저장은 배치안마다 하나씩 차례로 보낸다. 앞 저장의 응답(새 버전)을 받기 전에 다음 저장이 나가면
+// 예전 base_version을 들고 가서 자기 자신과 충돌(409)하고, 방금 옮긴 배치를 버리게 된다.
+const inflight = {}; // slot → 진행 중인 저장
+const again = {};    // slot → 저장하는 사이에 또 바뀌어서, 끝나면 한 번 더 저장
+export function saveNow(slot) {
+  if (!api.online) return Promise.resolve();
   clearTimeout(timers[slot]);
+  if (inflight[slot]) { again[slot] = true; return inflight[slot]; }
+  inflight[slot] = (async () => {
+    try {
+      do { again[slot] = false; } while ((await saveOnce(slot)) !== "conflict" && again[slot]);
+    } finally {
+      inflight[slot] = null;
+    }
+  })();
+  return inflight[slot];
+}
+
+async function saveOnce(slot) {
   const L = store.seller.layouts[slot];
   setSync("saving");
   try {
-    const row = await api.saveLayout(slot, L, toBackendLayout(L));
+    const row = await api.saveLayout(slot, L, toBackendLayout(L), store.seller.serverVersion[slot]);
     store.seller.serverId[slot] = row.server_id;
+    store.seller.serverVersion[slot] = row.version;
     setSync("saved");
   } catch (e) {
+    if (e.status === 409 && e.body?.layout?.design) {
+      // 다른 창이 먼저 저장했다 — 덮어쓰지 않고 서버 쪽을 받아 온다. 편집기가 같은 객체를 들고 있어서 제자리에서 바꾼다.
+      const row = e.body.layout;
+      for (const k of Object.keys(L)) if (!(k in row.design) && k !== "id") delete L[k];
+      Object.assign(L, row.design, { id: slot, updatedAt: Date.parse(row.updated_at) || Date.now() });
+      store.seller.serverVersion[slot] = row.version;
+      store.seller.layoutVersion[slot] = (store.seller.layoutVersion[slot] || 0) + 1;
+      emit("layout-replaced", slot);
+      setSync("saved");
+      toast("다른 창에서 먼저 바뀐 배치안을 불러왔어요. 이 창에서 방금 한 변경은 저장되지 않았어요.", { tone: "warn", duration: 6000 });
+      return "conflict";
+    }
     setSync("error", e.message);
   }
 }
@@ -140,4 +172,16 @@ export async function runServerSim(slot) {
     set({ status: "failed", error: e.message });
   }
   return S.serverRuns[slot];
+}
+
+// 실측 vs 예측 — 영상 동선(trackId)과 같은 배치안(slot)으로 돌린 서버 시뮬레이션을 매대마다 견준다.
+export const trackCompareKey = (trackId, slot) => `${trackId}:${slot}:${store.seller.layoutVersion[slot]}:${store.seller.settings.visitors}`;
+export async function runTrackCompare(trackId, slot) {
+  const key = trackCompareKey(trackId, slot);
+  const run = await runServerSim(slot); // 지금 배치를 먼저 저장하고 같은 모양으로 돌린다
+  if (!run || run.status !== "done") throw new Error(run?.error || "시뮬레이션을 돌리지 못했어요.");
+  const r = await api.json(`/api/tracks/${trackId}/compare`, { method: "POST", body: JSON.stringify({ simrun_id: run.simrunId }) });
+  store.seller.trackCompares[key] = r;
+  emit("track-compare", { trackId, slot, key });
+  return r;
 }

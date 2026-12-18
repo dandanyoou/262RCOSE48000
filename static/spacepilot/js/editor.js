@@ -5,7 +5,7 @@ import { ELEMENT_KINDS } from "./data.js";
 import { DOOR_KINDS, ZONE_KINDS, bounds, rectGap, rectsOverlap, toBackendLayout, wallOf } from "./geometry.js";
 import { addStudioLights, buildStore, createStage, storeView } from "./miniature.js";
 import { buildNav } from "./sim.js";
-import { bumpLayout, resultStatus, saveNow, store } from "./store.js";
+import { bumpLayout, on, resultStatus, saveNow, store } from "./store.js";
 import { api } from "./api.js";
 import { $, h, icon, segmented, toast } from "./ui.js";
 
@@ -23,12 +23,19 @@ const KIND_STYLE = {
   experience: { fill: "#ECE9F5", stroke: "#8A84B5" },
   photo: { fill: "#F6E6E0", stroke: "#C08A7A" },
   fixture: { fill: "url(#ed-hatch)", stroke: "#8C857A" },
+  rack: { fill: "#EEF2EC", stroke: "#7E9A86" },
+  table: { fill: "#F4EEE3", stroke: "#B0946E" },
+  shelf: { fill: "#EDEAE4", stroke: "#8C857A" },
 };
 const SNAP = 0.1, ALIGN = 0.15, MIN_AISLE = 0.9;
+// 이보다 좁은 틈은 사람이 못 지나가니 통로가 아니라 "붙여 둔 것"으로 본다 — 벽에 붙인 행거에 "통로 0.0m"라고 경고하지 않게.
+// 붙여 둔 매대가 길을 막으면 아래 buildNav 검사가 "통로 막힘"으로 따로 잡는다.
+const BODY_WIDTH = 0.45;
+const DRAG_START_PX = 4; // 누른 채 이만큼(화면 px) 움직여야 끌기로 본다 — 클릭할 때 손 떨림으로 요소가 밀리지 않게
 const IMG_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const IMG_MAX = 10 * 1024 * 1024, JSON_MAX = 2 * 1024 * 1024;
 const r1 = (v) => Math.round(v * 100) / 100;
-const snap = (v, step = SNAP) => Math.round(v / step) * step;
+const snap = (v, step = SNAP) => r1(Math.round(v / step) * step); // r1: 87 * 0.1 = 8.700000000000001 같은 꼬리를 없앤다
 
 export function mount(root, params = {}) {
   const S = store.seller;
@@ -38,6 +45,9 @@ export function mount(root, params = {}) {
   let mode = "2d";
   let history = [], future = [];
   let drag = null; // { type: move|resize|rotate|pan, ... }
+  // 집어 든 요소 — 선택된 요소를 한 번 더 누르면 버튼을 떼도 커서를 따라오고, 다시 누르면 내려놓는다.
+  // 맥 트랙패드의 "탭하여 클릭"처럼 누른 채로 끌기 어려운 환경을 위한 방법. { id, orig, start, before }
+  let carry = null;
   let guides = [];
   let issues = [];
   let stage3d = null, model3d = null;
@@ -67,14 +77,7 @@ export function mount(root, params = {}) {
   root.append(h("div", { class: "ed" }, palette, h("section", { class: "ed-main" }, note, toolbar, canvasWrap, status), props));
 
   const uploadState = { error: null, highlighted: false };
-
-  if (params.fromScan && S.scan) {
-    const before = snapshot();
-    L.width = S.scan.width; L.height = S.scan.height;
-    commit(before);
-    toast(`스캔에서 확인한 치수 ${S.scan.width} × ${S.scan.height}m를 ${id}안에 적용했어요.`, { tone: "success" });
-    S.scan = null;
-  }
+  const floorImg = () => S.floorImages[id]; // 지금 편집하는 배치안에 깐 도면 이미지
 
   // ── 왼쪽 ──
   function renderPalette() {
@@ -99,7 +102,7 @@ export function mount(root, params = {}) {
           h("label", { class: "field" }, h("span", { class: "field-hint" }, "가로"), h("span", { class: "input-group" }, wIn, h("span", { class: "unit" }, "m"))),
           h("label", { class: "field" }, h("span", { class: "field-hint" }, "세로"), h("span", { class: "input-group" }, hIn, h("span", { class: "unit" }, "m"))),
         ),
-        h("p", { class: "field-hint" }, S.floorImage ? "도면 이미지는 가로·세로에 맞춰 늘어나요. 벽 끝에 맞춰 자른 도면을 올려 주세요." : "실측 치수를 입력하면 격자 1칸이 1m가 돼요."),
+        h("p", { class: "field-hint" }, floorImg() ? "도면 이미지는 가로·세로에 맞춰 늘어나요. 벽 끝에 맞춰 자른 도면을 올려 주세요." : "실측 치수를 입력하면 격자 1칸이 1m가 돼요."),
       ),
       h("div", { class: "pal-group" },
         h("span", { class: "field-label" }, "공간 요소 추가", h("span", { class: "field-hint" }, "끌어다 놓거나 클릭")),
@@ -126,14 +129,14 @@ export function mount(root, params = {}) {
         h("p", { class: "empty-body", style: { margin: 0 } }, uploadState.error),
         h("label", { class: "btn btn-secondary btn-sm", for: "ed-file" }, "다른 파일 선택"),
       );
-    } else if (S.floorImage) {
+    } else if (floorImg()) {
       zone.append(
-        h("img", { class: "ed-upload-thumb", src: S.floorImage.url, alt: `업로드한 도면 ${S.floorImage.name}` }),
-        h("p", { class: "t-small", style: { margin: 0 } }, h("b", { style: { color: "var(--ink)" } }, S.floorImage.name), ` · ${S.floorImage.w}×${S.floorImage.h}px`),
+        h("img", { class: "ed-upload-thumb", src: floorImg().url, alt: `업로드한 도면 ${floorImg().name}` }),
+        h("p", { class: "t-small", style: { margin: 0 } }, h("b", { style: { color: "var(--ink)" } }, floorImg().name), floorImg().w ? ` · ${floorImg().w}×${floorImg().h}px` : ""),
         h("div", { class: "row-gap" },
           h("label", { class: "btn btn-ghost btn-sm", for: "ed-file" }, "바꾸기"),
           h("button", { class: "btn btn-ghost btn-sm", onclick: () => {
-            S.floorImage = null;
+            delete S.floorImages[id];
             renderAll();
             if (api.online) api.removeFloorImage(id).catch((e) => toast(`서버에서 도면을 빼지 못했어요: ${e.message}`, { tone: "danger" }));
           } }, "도면 빼기"),
@@ -183,17 +186,18 @@ export function mount(root, params = {}) {
       return;
     }
     const url = URL.createObjectURL(file);
+    const slotAtUpload = id; // 올리는 사이에 다른 배치안으로 바꿔도 올린 배치안에 붙인다
     const img = new Image();
     img.onload = () => {
-      if (S.floorImage?.url?.startsWith("blob:")) URL.revokeObjectURL(S.floorImage.url);
-      S.floorImage = { url, name: file.name, w: img.naturalWidth, h: img.naturalHeight };
+      if (S.floorImages[slotAtUpload]?.url?.startsWith("blob:")) URL.revokeObjectURL(S.floorImages[slotAtUpload].url);
+      S.floorImages[slotAtUpload] = { url, name: file.name, w: img.naturalWidth, h: img.naturalHeight };
       S.progress.space = true;
       renderAll();
       toast("도면을 깔았어요. 실측 가로·세로를 입력해 축척을 맞춰 주세요.", { tone: "success" });
       if (api.online) {
-        saveNow(id)
-          .then(() => api.uploadFloorImage(id, file))
-          .then((row) => { if (S.floorImage?.url === url) S.floorImage.server = row.floor_image_url; })
+        saveNow(slotAtUpload)
+          .then(() => api.uploadFloorImage(slotAtUpload, file))
+          .then((row) => { if (S.floorImages[slotAtUpload]?.url === url) S.floorImages[slotAtUpload].server = row.floor_image_url; })
           .catch((e) => toast(`도면을 서버에 저장하지 못했어요: ${e.message}`, { tone: "danger" }));
       }
     };
@@ -290,7 +294,7 @@ export function mount(root, params = {}) {
   function rebuild3d() {
     if (!stage3d) return;
     if (model3d) stage3d.scene.remove(model3d.root);
-    model3d = buildStore(L, { floorImage: S.floorImage?.url });
+    model3d = buildStore(L, { floorImage: floorImg()?.url });
     stage3d.scene.add(model3d.root);
   }
 
@@ -308,11 +312,26 @@ export function mount(root, params = {}) {
     const before = snapshot();
     const [w, hh] = k.size;
     let x = at ? at[0] : L.width / 2, y = at ? at[1] : L.height / 2;
-    if (!at) { // 비어 있는 자리를 찾아 놓는다
-      for (let r = 0; r < 12; r++) {
-        const probe = { x: x + (r % 4) * 1.5 - 2, y: y + Math.floor(r / 4) * 1.5 - 1.5, w, h: hh, rot: 0 };
-        if (!L.elements.some((e) => !DOOR_KINDS.has(e.kind) && rectsOverlap(probe, e))) { x = probe.x; y = probe.y; break; }
+    if (!at) {
+      // 가운데에서 가까운 빈자리를 바닥 전체에서 찾는다. 둘레에 통로(MIN_AISLE)가 남는 자리를 먼저,
+      // 그런 자리가 없을 만큼 빽빽하면 겹치지만 않는 자리에 놓는다. 그것도 없으면 가운데(겹침 오류로 보임).
+      const obstacles = L.elements.filter((e) => !DOOR_KINDS.has(e.kind));
+      const spots = [];
+      for (let py = hh / 2; py <= L.height - hh / 2 + 1e-6; py += SNAP * 5) {
+        for (let px = w / 2; px <= L.width - w / 2 + 1e-6; px += SNAP * 5) spots.push({ x: snap(px), y: snap(py), w, h: hh, rot: 0 });
       }
+      spots.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+      const clearOf = (p, gap) => obstacles.every((e) => !rectsOverlap(p, e) && rectGap(p, e).dist >= gap);
+      // 겹치지만 않는 자리는 통로를 막을 수 있어서, 놓아 봤을 때 막히는 길이 늘지 않는 자리를 고른다
+      const blocked = () => buildNav(L).problems.length;
+      const base = blocked();
+      const keepsPaths = (p) => { L.elements.push({ ...p, id: "_probe", kind }); const n = blocked(); L.elements.pop(); return n <= base; };
+      const spot = spots.find((p) => clearOf(p, MIN_AISLE))
+        || spots.filter((p) => clearOf(p, 0.01)).slice(0, 80).find(keepsPaths);
+      const fallback = spot ? null : spots.find((p) => clearOf(p, 0.01));
+      const at_ = spot || fallback;
+      if (at_) { x = at_.x; y = at_.y; }
+      if (!spot) toast(`${k.label}을(를) 통로를 막지 않고 둘 빈자리가 없어요. 놓인 자리에서 끌어 옮기거나 다른 매대를 줄여 주세요.`, { tone: "warn" });
     }
     if (DOOR_KINDS.has(kind)) y = L.height - hh / 2; // 문은 앞벽에 붙여서 시작
     const n = L.elements.filter((e) => e.kind === kind).length + 1;
@@ -366,8 +385,9 @@ export function mount(root, params = {}) {
           continue;
         }
         const g = rectGap(a, b);
-        if (g.dist > 0.02 && g.dist < MIN_AISLE && (ZONE_KINDS.has(a.kind) || ZONE_KINDS.has(b.kind))) {
-          out.push({ level: "warn", ids: [a.id, b.id], at: g.mid, short: `통로 ${g.dist.toFixed(1)}m`, text: `${a.label}–${b.label} 사이 통로가 ${g.dist.toFixed(1)}m예요. 1.2m 이상을 권장해요.` });
+        if (g.dist >= BODY_WIDTH && g.dist < MIN_AISLE && (ZONE_KINDS.has(a.kind) || ZONE_KINDS.has(b.kind))) {
+          const w = (Math.floor(g.dist * 10) / 10).toFixed(1);   // 내림 — 0.88m를 "0.9m"라 하면 기준(0.9m)을 넘은 것처럼 읽힌다
+          out.push({ level: "warn", ids: [a.id, b.id], at: g.mid, short: `통로 ${w}m`, text: `${a.label}–${b.label} 사이 통로가 ${w}m라 한 사람만 겨우 지나가요. 0.9m 이상, 붐비면 1.2m를 권장해요.` });
         }
       }
     }
@@ -412,7 +432,7 @@ export function mount(root, params = {}) {
     for (let y = 0; y <= H + 1e-6; y += 1) grid.append(s("line", { x1: 0, y1: y, x2: W, y2: y, stroke: y % 5 === 0 ? "#D5CEC2" : "#E4DED4", "stroke-width": px }));
     const outside = s("path", { d: `M${vb.x} ${vb.y}h${vb.w}v${vb.h}h${-vb.w}z M0 0v${H}h${W}v${-H}z`, fill: "url(#ed-out)", "fill-rule": "evenodd", "aria-hidden": "true" });
     const floor = s("rect", { x: 0, y: 0, width: W, height: H, fill: "#FBFAF7", class: drag?.type === "move" ? "ed-floor is-target" : "ed-floor" });
-    const image = S.floorImage ? s("image", { href: S.floorImage.url, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: 0.55 }) : null;
+    const image = floorImg() ? s("image", { href: floorImg().url, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: 0.55 }) : null;
     const walls = s("rect", { x: -0.08, y: -0.08, width: W + 0.16, height: H + 0.16, fill: "none", stroke: "#3B3734", "stroke-width": 0.16 });
     const dims = s("g", { fill: "#7B7F87", "font-size": 13 * px, "font-family": "var(--font)", "aria-hidden": "true" },
       s("text", { x: W / 2, y: -0.45, "text-anchor": "middle" }, `${r1(W)}m`),
@@ -443,8 +463,11 @@ export function mount(root, params = {}) {
       ? s("line", { class: "ed-guide", x1: gd.v, y1: -0.5, x2: gd.v, y2: H + 0.5, "stroke-width": 1.2 * px, "stroke-dasharray": `${5 * px} ${4 * px}` })
       : s("line", { class: "ed-guide", x1: -0.5, y1: gd.v, x2: W + 0.5, y2: gd.v, "stroke-width": 1.2 * px, "stroke-dasharray": `${5 * px} ${4 * px}` })));
     const marks = s("g", { class: "ed-gap" });
+    // 주의 표시가 많으면(실제 매장을 옮긴 도면처럼 통로가 빽빽할 때) 캔버스를 덮으니, 오류와 선택한 요소의 주의만 그린다. 전체 목록은 오른쪽에 있다.
+    const manyWarns = issues.filter((i) => i.level === "warn" && i.at && i.short).length > 8;
     for (const is of issues) {
       if (!is.at || !is.short) continue;
+      if (manyWarns && is.level === "warn" && !is.ids.includes(selected)) continue;
       const [x, y] = is.at;
       const color = is.level === "error" ? "#B9473F" : "#A8701C";
       const tw = (is.short.length * 11 + 26) * px, th = 20 * px;
@@ -463,17 +486,42 @@ export function mount(root, params = {}) {
     svg.replaceChildren(...[defs, outside, floor, image, grid, walls, dims, els, guideG, marks, scale].filter(Boolean));
   }
 
-  // 포인터: 요소 이동·크기·회전, 빈 곳 드래그는 화면 이동, 휠은 확대
+  // 포인터: 요소 이동·크기·회전, 빈 곳 드래그는 화면 이동, 휠은 확대.
+  // 요소 옮기기는 두 가지: 누른 채 끌기, 또는 선택된 요소를 한 번 더 눌러 집어 들고(커서를 따라옴) 다시 눌러 내려놓기.
+  const moveTo = (el, o, start, [x, y]) => {
+    el.x = snap(o.x + x - start[0]);
+    el.y = snap(o.y + y - start[1]);
+    guides = [];
+    alignSnap(el);
+  };
+  function dropCarry() {
+    const c = carry;
+    carry = null;
+    svg.classList.remove("is-carrying");
+    guides = [];
+    commit(c.before);
+    renderAll();
+  }
+  function cancelCarry() {
+    const el = L.elements.find((q) => q.id === carry.id);
+    if (el) Object.assign(el, carry.orig);
+    carry = null;
+    svg.classList.remove("is-carrying");
+    guides = [];
+    renderAll();
+  }
   svg.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     svg.focus({ preventScroll: true });
+    if (carry) { e.preventDefault(); dropCarry(); return; }
     const [x, y] = toSvg(e);
     const handle = e.target.closest("[data-handle]");
     const g = e.target.closest(".ed-el");
     if (g) {
       const el = L.elements.find((q) => q.id === g.dataset.id);
+      const wasSelected = selected === el.id;
       selected = el.id;
-      drag = { type: handle ? handle.dataset.handle : "move", id: el.id, start: [x, y], orig: { ...el }, before: snapshot(), moved: false };
+      drag = { type: handle ? handle.dataset.handle : "move", id: el.id, start: [x, y], at: [e.clientX, e.clientY], orig: { ...el }, before: snapshot(), moved: false, wasSelected };
     } else {
       selected = null;
       drag = { type: "pan", start: [e.clientX, e.clientY], vb: { ...vb } };
@@ -482,6 +530,14 @@ export function mount(root, params = {}) {
     renderAll();
   });
   svg.addEventListener("pointermove", (e) => {
+    if (carry) {
+      const el = L.elements.find((q) => q.id === carry.id);
+      moveTo(el, carry.orig, carry.start, toSvg(e));
+      issues = validate();
+      renderSvg();
+      renderStatus();
+      return;
+    }
     if (!drag) return;
     if (drag.type === "pan") {
       const k = vb.w / canvasWrap.clientWidth;
@@ -490,15 +546,14 @@ export function mount(root, params = {}) {
       renderSvg();
       return;
     }
+    if (!drag.moved && Math.hypot(e.clientX - drag.at[0], e.clientY - drag.at[1]) < DRAG_START_PX) return;
     const [x, y] = toSvg(e);
     const el = L.elements.find((q) => q.id === drag.id);
     const o = drag.orig;
     drag.moved = true;
     guides = [];
     if (drag.type === "move") {
-      el.x = snap(o.x + x - drag.start[0]);
-      el.y = snap(o.y + y - drag.start[1]);
-      alignSnap(el);
+      moveTo(el, o, drag.start, [x, y]);
     } else if (drag.type === "resize") {
       const rad = ((el.rot || 0) * Math.PI) / 180;
       const dx = x - el.x, dy = y - el.y;
@@ -514,16 +569,26 @@ export function mount(root, params = {}) {
     renderSvg();
     renderStatus();
   });
-  const endDrag = () => {
+  const endDrag = (e) => {
     if (!drag) return;
     const d = drag;
     drag = null;
     guides = [];
-    if (d.type !== "pan" && d.moved) commit(d.before);
-    else renderAll();
+    if (d.type !== "pan" && d.moved) return commit(d.before);
+    if (e?.type === "pointerup" && d.type === "move" && d.wasSelected) {
+      // 이미 선택된 요소를 클릭만 했다 → 집어 든다. 이제 버튼을 떼도 커서를 따라온다.
+      const el = L.elements.find((q) => q.id === d.id);
+      carry = { id: d.id, orig: { ...el }, start: d.start, before: d.before };
+      svg.classList.add("is-carrying");
+    }
+    renderAll();
   };
   svg.addEventListener("pointerup", endDrag);
   svg.addEventListener("pointercancel", endDrag);
+  // 집어 든 채 캔버스 밖(속성 패널 등)을 누르면 마지막 자리에 내려놓는다
+  const dropOutside = (e) => { if (carry && !svg.contains(e.target)) dropCarry(); };
+  document.addEventListener("pointerdown", dropOutside, true);
+  cleanups.push(() => document.removeEventListener("pointerdown", dropOutside, true));
   svg.addEventListener("wheel", (e) => {
     e.preventDefault();
     const [x, y] = toSvg(e);
@@ -561,6 +626,14 @@ export function mount(root, params = {}) {
 
   svg.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
+    if (carry) {
+      // 집어 든 동안에는 내려놓기(Enter)와 취소(Esc)만 받는다. 삭제·되돌리기가 들고 있는 요소를 없애면
+      // 커서가 사라진 요소를 끌게 된다.
+      if (e.key === "Escape") cancelCarry();
+      else if (e.key === "Enter") dropCarry();
+      if (e.key !== "Tab") e.preventDefault();
+      return;
+    }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
     if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSel(); return; }
@@ -655,6 +728,8 @@ export function mount(root, params = {}) {
       warns ? h("span", { class: "warn" }, icon("warning", 14), `주의 ${warns}`) : null,
       !issues.length ? h("span", { class: "ok" }, icon("check-circle", 14), "배치에 문제 없음") : null,
       h("span", {}, `${L.elements.length}개 요소 · ${r1(L.width)} × ${r1(L.height)}m`),
+      carry ? h("span", { class: "carry", title: "원하는 곳을 눌러 내려놓아요 · Esc 취소" }, icon("pin", 14), "커서를 따라와요 · 눌러서 내려놓기 · Esc 취소")
+        : selected ? h("span", { class: "hint", title: "누른 채 끌거나, 선택된 요소를 한 번 더 눌러 집어 들어요" }, "끌거나 한 번 더 눌러 집기") : null,
       h("span", { style: { flex: 1 } }),
       st === "stale" ? h("span", { class: "warn" }, icon("restart", 14), "시뮬레이션 결과가 오래됐어요 · 다시 실행 필요") : st === "none" ? h("span", {}, "아직 시뮬레이션 전") : h("span", { class: "ok" }, icon("check", 14), "결과가 최신이에요"),
     ].filter(Boolean));
@@ -671,6 +746,14 @@ export function mount(root, params = {}) {
     clearTimeout(rebuildTimer);
     if (mode === "3d") rebuildTimer = setTimeout(rebuild3d, 120);
   }
+
+  // 다른 창의 저장 때문에 서버 쪽 배치안을 받아 왔다 — 들고 있던 선택·되돌리기 기록은 버린다
+  cleanups.push(on((topic, slot) => {
+    if (topic !== "layout-replaced" || slot !== id) return;
+    selected = null; carry = null; drag = null; history = []; future = [];
+    svg.classList.remove("is-carrying");
+    renderAll();
+  }));
 
   const ro = new ResizeObserver(() => { if (!drag) { fitView(); renderSvg(); } });
   ro.observe(canvasWrap);

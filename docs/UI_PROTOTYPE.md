@@ -20,7 +20,8 @@ source .venv/bin/activate && python3 app.py
 | 판매자 | `#/seller` | 대시보드: 공간 미리보기 + 시뮬레이션 조작 (★ 주력 화면) | `js/seller.js` |
 | | `#/seller/editor` | 배치도 업로드·편집 (2D 편집 / 3D 미리보기) | `js/editor.js` |
 | | `#/seller/compare` | A안·B안 비교와 추천 | `js/compare.js` |
-| | `#/seller/scan` | 영상 기반 공간 스캔 | `js/scan.js` |
+| | `#/seller/scan` | 동선 스캔: 매장 영상에서 사람을 추적해 동선을 긋는다 (YOLO + ByteTrack, 서버) | `js/scan.js` |
+| | `#/seller/insight` | 배치 추천: 동선을 배치안 도면에 맞춰 올리고 매대·상품 자리를 추천 | `js/insight.js` |
 | 구매자 | `#/buyer` | 팝업 탐색: 미니어처 도시 / 지도 + 목록 연동 (★ 주력 화면) | `js/buyer.js`, `js/city.js` |
 | | `#/buyer/trending` | 요즘 뜨는 팝업 | `js/trending.js` |
 | | `#/buyer/ranking` | 인기 순위와 개인화 추천(분리 표시) | `js/ranking.js` |
@@ -50,12 +51,14 @@ source .venv/bin/activate && python3 app.py
 
 | 기능 | 프로토타입에서 | 실제 연동 지점 |
 | --- | --- | --- |
-| 방문자 시뮬레이션 | 브라우저 데모 엔진(`sim.js`: 0.5m 격자 거리장 이동, 1㎡당 4명 상한, 구역별 동시 이용 인원·대기·포기). 실측 보정 없음 | `POST /sim-runs` → `GET /sim-runs/{id}`(상태·요약) → `GET /sim-runs/{id}/tracks`(track.schema.json). 결과를 `sim.js`의 결과 구조로 바꿔 넣으면 `simview.js`·대시보드·비교 화면은 그대로 쓴다. 지금 백엔드 `simulation.py`는 칸별 최대 밀도만 내보내고 사람별 궤적은 아직 없다 |
+| 방문자 시뮬레이션 | 브라우저 데모 엔진(`sim.js`: 0.5m 격자 거리장 이동, 1㎡당 4명 상한, 구역별 동시 이용 인원·대기·포기). 실측 보정 없음 | `POST /sim-runs` → `GET /sim-runs/{id}`(상태·요약) → `GET /sim-runs/{id}/tracks`(track.schema.json). 결과를 `sim.js`의 결과 구조로 바꿔 넣으면 `simview.js`·대시보드·비교 화면은 그대로 쓴다. 백엔드 `simulation.py`는 0.5m 격자 거리장으로 부스를 돌아 걷고, 먼저 들어온 300명의 위치를 2초마다 남긴다(`GET /simruns/{id}/tracks.json`). 화면 애니메이션은 아직 브라우저 엔진을 쓴다 |
 | 배치안 저장 | 세션 메모리(`store.seller.layouts`). 새로고침하면 초기화 | `POST/PUT /layouts`. 편집기의 "JSON 내보내기"는 이미 지금 Flask `/layouts/upload` 단순 스키마로 변환한다(회전은 외접 사각형으로 근사) |
 | 도면 업로드 | 브라우저 안에서만 미리보기(object URL). 형식·용량 검사와 실패 상태는 실제로 동작 | `POST /venues`(도면 업로드). 지금 Flask는 `/layouts/upload`의 `floor_image` |
 | 실측 데이터 | "실측 · 데이터 없음"으로 표시만 | `POST /detections`(vision 패키지) → `GET /sim-runs/{id}/accuracy`, 실시간은 `WS /live/{venue_id}` |
 | 배치 추천 | 두 결과의 입구 반경 3m 평균 밀도·대기 포기·입장 대기 차이로 규칙 기반 판단. 점수 없음, 매출·전환 예측 없음 | 정확도 지표(`top3_hit`, `stay_mape`)가 쌓이면 판단 기준을 검증 |
-| 공간 스캔 | 업로드·분석 단계는 타이머로 흉내. 결과는 **예시 점군**(18×12m 방)이며 화면에 그렇게 표시 | 기존 `/scan/upload` → `/scan/<id>.json`(points, mesh). 단안 영상 점군은 실제 축척이 없어 치수 확인 단계가 필요하다 |
+| 동선 스캔 | 서버에서 실제로 추적한다. 서버가 없으면 업로드를 막는다(가짜 결과 없음) | `POST /api/tracks` → `GET /api/tracks/{id}`(단계·진행률·결과 파일). 추적은 `track_runner.py`가 `prototypes/person_tracking_demo.py`를 별도 venv로 돌린다 |
+| 실측 vs 예측 | 배치 추천 화면 아래. 같은 배치안으로 서버 시뮬레이션을 돌려 받은 궤적과 영상 동선에 같은 잣대(매대 둘레 0.8m 안을 지나간 비율)를 대고, 매대들 사이 몫·스피어만 순위 상관·상위 3곳 일치로 견준다 | `POST /api/tracks/{id}/compare` {simrun_id} |
+| 배치 추천 | 영상·도면 맞춤점 4쌍으로 동선을 도면 좌표로 옮기고(`floor_insight.py`), 매대마다 도달률·정지율·체류 시간으로 골든 존·통과 동선·목적지 존·사각지대를 나눠 상품 성격을 추천. 규칙 기반, 매출 데이터 없음 | `PUT /api/tracks/{id}/calibration` → `POST /api/tracks/{id}/insight`(상품 목록은 저장하지 않고 계산 때만 보낸다) |
 | 지도 | 성수 데모 구역을 그린 SVG 지도 + 같은 데이터로 만든 미니어처 도시. 길찾기는 비활성 | 카카오/네이버 지도 SDK(타일·좌표·길찾기 링크). 미니어처는 실제 좌표를 구역 격자로 투영 |
 | 팝업 정보·순위·추천 | `data.js` 데모 데이터. 순위 기준(최근 7일 저장 수 + 후기 수 × 3)은 화면에 공개 | 팝업 등록 API, 저장/후기 집계 배치, 관심 카테고리 기반 추천 API |
 | 입장·대기 | `data.js`의 `queue`(입장 방식: 현장 대기만 / 사전 예약만 / 둘 다 / 대기 없이, 지금 대기 인원·예상 시간, 오늘 남은 예약 자리). 지금 대기는 오늘 날짜에서만 표시. 사전 예약 버튼은 안내만 | `GET /popups/{id}/queue` — 현장 대기 등록 시스템·예약 API |
