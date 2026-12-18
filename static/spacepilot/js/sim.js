@@ -45,6 +45,9 @@ const ZONE_BASE = {
   counter: { dwell: 80, cap: (e) => Math.max(2, Math.round(Math.max(e.w, e.h) * 1.4)) },
   experience: { dwell: 200, cap: (e) => Math.max(2, Math.round((e.w * e.h) / 1.2)) },
   photo: { dwell: 50, cap: () => 3 },
+  rack: { dwell: 90, cap: (e) => Math.max(2, Math.round(Math.max(e.w, e.h) * 1.6)) },   // 앞뒤 양면에서 고른다
+  table: { dwell: 70, cap: (e) => Math.max(2, Math.round((e.w + e.h) * 1.2)) },         // 사방에서 둘러본다
+  shelf: { dwell: 60, cap: (e) => Math.max(1, Math.round(Math.max(e.w, e.h) * 0.9)) },  // 앞쪽 한 면만
 };
 
 class Heap {

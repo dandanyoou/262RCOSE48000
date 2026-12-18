@@ -5,7 +5,7 @@ import { ASSET_FLOORS } from "./imported-buildings.js";
 // 지도 보기(buyer.js의 SVG)도 여기서 만든 길·필지 데이터를 그대로 쓰므로 두 보기가
 // 같은 장소를 가리킨다. 월드 단위 1 = 12m, x는 동쪽, z는 남쪽.
 
-import { THREE, box, contactShadow, mat, addStudioLights } from "./miniature.js";
+import { THREE, box, contactShadow, mat, addStudioLights, mergeStatic, quality } from "./miniature.js";
 import { CITY, POPUPS, CATEGORY_COLORS } from "./data.js";
 import { INFRA } from "./infrastructure-data.js";
 import { GEODATA } from "./geodata.js";
@@ -299,16 +299,37 @@ function eachWindow(w, d, floors, rng, cb, { skipFace, startFloor = 0 } = {}) {
   }
 }
 
+// 값이 똑같은 재질을 하나로 모은다 (그리기 묶음 수를 줄이기 위함). 텍스처·셰이더 수정이 있는 재질은 참조가 같을 때만 같은 것으로 본다.
+const fnIds = new WeakMap(); let fnSeq = 0;
+const refId = (v) => (v == null ? "" : typeof v === "object" || typeof v === "function" ? (fnIds.has(v) || fnIds.set(v, ++fnSeq), fnIds.get(v)) : v);
+function materialKey(m) {
+  const c = (x) => (x?.isColor ? x.getHexString() : "");
+  const r = (x) => (typeof x === "number" ? Math.round(x * 1e4) : "");
+  return [m.type, c(m.color), c(m.emissive), r(m.emissiveIntensity), r(m.roughness), r(m.metalness), r(m.opacity), m.transparent, m.side, m.depthWrite, m.depthTest,
+    m.vertexColors, m.flatShading, m.toneMapped, r(m.alphaTest), m.polygonOffset, r(m.polygonOffsetFactor), r(m.envMapIntensity), m.blending,
+    refId(m.map), refId(m.emissiveMap), refId(m.envMap), refId(m.normalMap), refId(m.roughnessMap), refId(m.alphaMap), refId(m.onBeforeCompile),
+    m.customProgramCacheKey?.() ?? ""].join("|");
+}
+function shareMaterials(roots) {
+  const canon = new Map();
+  for (const root of roots) root.traverse((o) => {
+    if (!o.isMesh || Array.isArray(o.material) || o.isInstancedMesh) return;
+    const k = materialKey(o.material);
+    const c = canon.get(k);
+    if (c) o.material = c; else canon.set(k, o.material);
+  });
+}
+
 export function buildCity(stage) {
   const { lots } = cityLayout();
   const group = new THREE.Group();
   stage.scene.add(group);
-  const lights = addStudioLights(stage.scene, 34);
+  const lights = addStudioLights(stage.scene, 34, { look: "city" });
   // Art-directed early-afternoon daylight: high neutral sun, soft cool fill.
   // 해 질 녘: 낮게 깔린 금빛 햇살이 왼쪽에서 들어와 그림자가 길다.
   lights.sun.position.set(-24,36,15.5); // 고도 약 51° — 그림자는 건물 높이보다 조금 짧게 (방향은 그대로)
   lights.sun.shadow.radius=3;lights.sun.shadow.normalBias=.006;
-  lights.sun.shadow.mapSize.set(2048,2048);
+  lights.sun.shadow.mapSize.setScalar(quality.settings.shadowSize);
   Object.assign(lights.sun.shadow.camera,{left:-19,right:19,top:19,bottom:-19});lights.sun.shadow.camera.updateProjectionMatrix();
   lights.fill.color.set('#BFD3FF'); // 해 반대편에서 들어오는 차가운 하늘빛 보조광 (따뜻한 해와 색 대비)
   stage.enablePostFX?.({ strength: .7, radius: .5, threshold: 1.0 }); // 블룸 + 색보정
@@ -344,6 +365,18 @@ export function buildCity(stage) {
 
   group.add(buildRooftopUnits(architectures.flatMap(a=>a.acSpots||[])));
   const infrastructure = addInfrastructure(group,lots,R);
+  // 건물·도로를 재질별로 합쳐 그리기 횟수를 수만 번 → 수백 번으로 줄인다 (모양·색은 그대로).
+  let mergedAway = 0;
+  for (const a of architectures) mergedAway += mergeStatic(a.group);
+  mergedAway += mergeStatic(infrastructure);
+  // 일반 건물은 건물마다 창문 재질을 따로 만들지만 값이 같은 경우가 많다. 낮 상태로 한 번 맞춘 뒤 같은 값끼리 재질을 공유시킨다.
+  // (일반 건물은 호버가 없어 밤낮 변화 공식도 같으므로, 지금 값이 같으면 앞으로도 계속 같다.)
+  for (const a of architectures) a._tick(1, 0); // 값이 같아지는지만 보면 되므로 밤 정도는 아무 값이나 같게 넣으면 된다
+  shareMaterials(architectures.filter(a => !a.id).map(a => a.group));
+  // 움직이지 않는 일반 건물끼리도 같은 재질이면 도시 전체에서 한 번 더 묶는다. 팝업 건물은 호버 때 들썩이므로 따로 둔다.
+  for (const a of popups.values()) a.group.userData.noMerge = true;
+  mergedAway += mergeStatic(group);
+  for (const a of popups.values()) delete a.group.userData.noMerge;
   // Exit and stop coordinates follow the source map; structures are simplified.
   const landmarkLabels = [];
   const streetGlass = mat("#A7CBCB", { transparent: true, opacity: 0.58, rough: 0.2 });
@@ -418,11 +451,15 @@ export function buildCity(stage) {
     const kn = snap ? 1 : 1 - Math.exp(-dt / 0.14); // 약 450ms
     if (Math.abs(night - nightT) > 1e-3) { night = lerp(night, nightT, kn); applyNight(night); } else if (night !== nightT) { night = nightT; applyNight(night); }
     for (const p of architectures) p._tick(k, windowGlowOf(night));
+    // 그림자는 고정해 두고, 팝업 건물이 들썩일 때만 다시 그린다.
+    for (const p of popupEntries) { const y = p.group.position.y; if (Math.abs(y - (p._shadowY ?? 0)) > 1e-4) { p._shadowY = y; stage.invalidateShadows?.(); } }
   };
   stage.frameHooks.add(update);
+  const popupEntries = [...popups.values()];
+  stage.freezeShadows?.();
 
   return {
-    group, popups, pickables, lots,
+    group, popups, pickables, lots, mergedAway,
     setTimeOfDay(t) { nightT = t; },
     pick(e) {
       const hit = stage.pick(pickables, e);
@@ -456,7 +493,7 @@ export function renderThumbnail(p, { width = 640, height = 440 } = {}) {
   const scene=new THREE.Scene();scene.background=tint(CATEGORY_COLORS[p.category]||popupColor(p),.08);
   const model=buildArchitecture(lot,p,popupColor(p));model.group.position.set(0,0,0);model._tick(1,0);model.group.position.set(0,0,0);scene.add(model.group);
   const span=Math.max(6,lot.w,lot.d,model.height)*2;
-  const thumbLights=addStudioLights(scene,span);
+  const thumbLights=addStudioLights(scene,span,{look:"city"});
   thumbLights.sun.position.set(-span*.47,span*1.62,span*.7);thumbLights.sun.color.set('#FFD2AE');thumbLights.sun.intensity=2.15;
   thumbLights.hemi.color.set('#F1E4F2');thumbLights.hemi.groundColor.set('#F3DBD3');thumbLights.hemi.intensity=.98;thumbLights.fill.color.set('#DFE8ED');thumbLights.fill.intensity=.28;
   const tile=box(lot.w+.3,.08,lot.d+.3,mat('#EBDCD6'),{cast:false});tile.position.y=-.04;scene.add(tile);

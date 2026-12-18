@@ -134,6 +134,16 @@
 .obs-real { border-top: 2px dashed var(--faint); }
 .obs-info { width: 26px; height: 26px; margin-left: auto; }
 
+/* 결과 패널 맨 위: 핵심 수치 4개 한 줄 + 요약 복사 */
+.sd-kpis-wrap { display: grid; gap: 12px; }
+.sd-kpis { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 8px; margin: 0; }
+.sd-kpi { display: grid; align-content: start; gap: 2px; min-width: 0; }
+.sd-kpi dt { font-size: 11px; color: var(--muted); font-weight: 550; white-space: nowrap; }
+.sd-kpi dd { margin: 0; white-space: nowrap; }
+.sd-kpi dd b { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+.sd-kpi dd small { font-size: 11px; color: var(--muted); margin-left: 1px; }
+.sd-kpi-sub { font-size: 11px; color: var(--ink-2); font-weight: 600; }
+.sd-copy { justify-self: stretch; justify-content: center; }
 .metrics { display: grid; gap: 14px; margin-top: 10px; }
 .metric { display: grid; gap: 3px; }
 .metric-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); font-weight: 550; }
@@ -214,7 +224,10 @@
 .ed-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
 .ed-svg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ed-3d { position: absolute; inset: 0; background: radial-gradient(120% 90% at 50% 38%, #fbfaf7 0%, #f1eee8 62%, #e8e3db 100%); }
-.ed-status { display: flex; align-items: center; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; color: var(--muted); min-height: 38px; flex-wrap: wrap; }
+/* 한 줄 고정 — 높이가 바뀌면 캔버스가 줄어들며 도면이 커서 밑에서 밀려나, 누른 매대 대신 바닥이 잡힌다 */
+.ed-status { display: flex; align-items: center; gap: 14px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; color: var(--muted); height: 38px; flex: none; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
+.ed-status > span { flex: none; }
+.ed-status > .hint, .ed-status > .carry { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ed-status .ok { color: #44705b; display: inline-flex; gap: 5px; align-items: center; }
 .ed-status .bad { color: var(--danger); display: inline-flex; gap: 5px; align-items: center; font-weight: 600; }
 .ed-status .warn { color: var(--warn); display: inline-flex; gap: 5px; align-items: center; font-weight: 600; }
@@ -240,9 +253,25 @@
 .issue { display: grid; grid-template-columns: 18px 1fr; gap: 8px; font-size: 12.5px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--danger-soft); color: #8d332d; border: 0; text-align: left; width: 100%; }
 .issue-warn { background: var(--warn-soft); color: #7a5214; }
 .issue:hover { filter: brightness(0.98); }
+/* 같은 종류(통로 폭) 경고는 한 묶음: 기준 한 줄 + 좁은 순 한 줄씩 */
+.issue-stack { display: grid; gap: 8px; }
+.issue-group { border-radius: var(--r-sm); background: var(--warn-soft); color: #7a5214; padding: 9px 10px 4px; }
+.issue-group-head { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.issue-group-head .num { margin-left: auto; font-weight: 650; }
+.issue-group-rule { margin: 3px 0 6px; font-size: 12px; line-height: 1.45; }
+.issue-rows { list-style: none; margin: 0; padding: 0; max-height: 264px; overflow: auto; }
+.issue-rows li { border-top: 1px solid rgba(122, 82, 20, 0.16); }
+.issue-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; padding: 6px 2px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.issue-row:hover .issue-row-name, .issue-row.is-on .issue-row-name { text-decoration: underline; }
+.issue-row.is-on { font-weight: 650; }
+.issue-row-name { min-width: 0; overflow-wrap: anywhere; }
+.issue-row-w { flex: none; font-weight: 650; }
 
 /* SVG 요소 */
 .ed-el { cursor: move; }
+.ed-svg.is-carrying, .ed-svg.is-carrying .ed-el { cursor: grabbing; }
+.ed-svg.is-carrying .ed-el.is-selected rect.body { stroke-dasharray: 0.15 0.1; }
+.ed-status .carry { color: var(--accent-ink); display: inline-flex; gap: 5px; align-items: center; font-weight: 600; }
 .ed-el rect.body { stroke-width: 0.04; transition: fill var(--t-fast) var(--ease); }
 .ed-el.is-selected rect.body { stroke: var(--accent); stroke-width: 0.07; }
 .ed-el.has-error rect.body { stroke: var(--danger); stroke-width: 0.08; stroke-dasharray: 0.18 0.12; }

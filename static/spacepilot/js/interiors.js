@@ -2,11 +2,11 @@
 // 배치는 판매자 화면과 같은 layout 구조(LAYOUTS)라 buildStore를 그대로 쓴다.
 // 연결 지점: 판매자가 등록한 배치안(GET /layouts/{popup_id})으로 바꾸면 화면은 그대로 쓴다.
 
-import { THREE, createStage, buildStore, addStudioLights, storeView } from "./miniature.js";
+import { THREE, createStage, buildStore, addStudioLights, storeView, onTextureReady } from "./miniature.js";
 import { LAYOUTS, ELEMENT_KINDS } from "./data.js";
 import { h, icon, segmented, openModal, reducedMotion, toast } from "./ui.js";
 import { store, persistBuyer, emit, on } from "./store.js";
-import { popupEvent } from "./missions.js";
+import { popupEvent, missionsDone, markMission } from "./missions.js";
 
 const el = (id, kind, label, x, y, w, hh, rot = 0) => ({ id, kind, label, x, y, w, h: hh, rot });
 
@@ -82,7 +82,7 @@ const POPUP_INTERIORS = {
   p05: ["gallery", { exp: "필름 카메라 전시", exp2: "촬영 스튜디오", photo: "현장 인화 존", main: "필름 굿즈" }],
   p06: ["studio", { photo: "그린 포토존", main: "식물 진열 서가", exp: "분갈이 체험 테이블", wall: "화분·도구 진열대" }],
   p07: ["gallery", { exp: "빛의 방", exp2: "소리의 방", photo: "엔딩 포토존", main: "전시 굿즈" }],
-  p08: ["shop", { photo: "대형 곰돌이 포토존", main: "한정판 문구", wall: "스티커 벽", exp: "스탬프 투어 데스크" }],
+  p08: ["shop", { photo: "대형 캐릭터 포토존", main: "한정판 문구", wall: "스티커 벽", exp: "스탬프 투어 데스크" }],
   p09: ["gallery", { exp: "90년대 아카이브", exp2: "한정 발매 존", photo: "스니커 월 포토존", main: "발매 카운터" }],
   p10: ["food", { photo: "테이블 포토존", main: "셰프 오픈 키친", exp: "코스 테이블 A", exp2: "코스 테이블 B" }],
   p11: ["studio", { photo: "캔들 포토존", main: "시즌 향 진열", exp: "원데이 클래스 테이블", wall: "캔들 진열대" }],
@@ -116,8 +116,8 @@ const kindOf = (e) => (e.kind === "counter" && e.label === "계산대" ? "계산
 const iconOf = (e) => ELEMENT_KINDS[e.kind]?.icon || "dot";
 
 // ── 평면도 (SVG) ──────────────────────────────────────────────────────────
-const PLAN_FILL = { entrance: "#4E5BC6", exit: "#5E8B74", counter: "#E6D6BF", experience: "#DCE3EE", photo: "#EFD3CB", fixture: "#B9B3A8" };
-const PLAN_STROKE = { counter: "#C9AE8A", experience: "#AEBBD0", photo: "#D7AA9E", fixture: "#9C968B" };
+const PLAN_FILL = { entrance: "#4E5BC6", exit: "#5E8B74", counter: "#E6D6BF", experience: "#DCE3EE", photo: "#EFD3CB", fixture: "#B9B3A8", rack: "#DCE6DE", table: "#E9DCC6", shelf: "#DAD4CA" };
+const PLAN_STROKE = { counter: "#C9AE8A", experience: "#AEBBD0", photo: "#D7AA9E", fixture: "#9C968B", rack: "#8FA898", table: "#BFA27C", shelf: "#9C968B" };
 
 function planSvg(layout, { onHover, onPick, event }) {
   const NS = "http://www.w3.org/2000/svg";
@@ -205,8 +205,6 @@ function model3d(host, layout, { onHover, onPick, large, event }) {
   stage.controls.enableDamping = false;
   const lights = addStudioLights(stage.scene, Math.max(layout.width, layout.height) * 1.1);
   lights.sun.shadow.mapSize.set(1024, 1024);
-  stage.renderer.toneMapping = THREE.LinearToneMapping;
-  stage.renderer.toneMappingExposure = 1.05;
   const model = buildStore(layout);
   stage.scene.add(model.root);
   stage.labels.cull = true;
@@ -231,6 +229,7 @@ function model3d(host, layout, { onHover, onPick, large, event }) {
   stage.controls.addEventListener("change", request);
   const ro = new ResizeObserver(request);
   ro.observe(host);
+  const offTex = onTextureReady(request); // 벽·바닥·가구 사진이 늦게 도착하면 한 번 더 그린다
   request();
 
   return {
@@ -260,7 +259,7 @@ function model3d(host, layout, { onHover, onPick, large, event }) {
       const loop = () => { stage.render(); if (performance.now() - t0 < 480) requestAnimationFrame(loop); };
       requestAnimationFrame(loop);
     },
-    dispose() { ro.disconnect(); stage.dispose(); },
+    dispose() { ro.disconnect(); offTex(); stage.dispose(); },
   };
 }
 
@@ -278,7 +277,7 @@ export function interiorView(p, { large = false, mode = "3d", layer } = {}) {
   const resetBtn = h("button", { type: "button", class: "icon-btn ix-reset", "aria-label": "처음 시점으로", title: "처음 시점으로" }, icon("restart", 15));
   resetBtn.addEventListener("click", () => view?.reset?.());
 
-  const doneSet = () => new Set((store.buyer.missions[p.id] || []).filter((id) => missions.some((m) => m.id === id)));
+  const doneSet = () => missionsDone(p, event);
   const state = () => ({ layer: curLayer, done: doneSet() });
 
   const hover = (id) => {
@@ -327,11 +326,7 @@ export function interiorView(p, { large = false, mode = "3d", layer } = {}) {
 
   // ── 미션 패널: 이벤트 카드(진행도·리워드) + 구역별 미션 ──
   function setDone(id, ok) {
-    const next = doneSet();
-    if (ok) next.add(id); else next.delete(id);
-    store.buyer.missions[p.id] = [...next];
-    persistBuyer();
-    emit("missions", p.id);
+    const next = markMission(p, event, id, ok);
     if (!ok) return;
     if (next.size === missions.length) toast(`미션 완료! 리워드가 열렸어요 — ${event.reward}`, { tone: "success", duration: 3600 });
     else toast(`스탬프 ${next.size}/${missions.length} · 데모 인증`, { duration: 1800 });

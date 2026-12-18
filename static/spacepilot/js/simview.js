@@ -54,7 +54,7 @@ export function createHeatOverlay(model, result) {
   tex.minFilter = THREE.LinearFilter;
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(w * result.heat.cell, h * result.heat.cell),
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.95 }),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.95, toneMapped: false }),
   );
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.copy(model.toWorld((w * result.heat.cell) / 2, (h * result.heat.cell) / 2, 0.03));
@@ -93,15 +93,20 @@ export function createVisitors(model, result) {
     model.root.add(mesh);
     return mesh;
   };
-  const body = part(new THREE.CapsuleGeometry(0.14, 0.30, 4, 10), material("#FFFFFF"));
-  const head = part(new THREE.SphereGeometry(0.12, 12, 8), material("#E8C9AC"));
-  const arms = part(new THREE.CapsuleGeometry(0.045, 0.34, 3, 8), material("#FFFFFF"), max * 2);
-  const hands = part(new THREE.SphereGeometry(0.047, 8, 6), material("#E8C9AC"), max * 2);
-  const legs = part(new THREE.CapsuleGeometry(0.06, 0.36, 3, 8), material("#414954"), max * 2);
-  const shoes = part(new THREE.BoxGeometry(0.12, 0.085, 0.21), material("#33363D"), max * 2);
+  // 건축 모형의 스케일 피규어처럼: 한 가지 색의 가늘고 긴 실루엣. 얼굴·손·신발 같은 인형 디테일은 두지 않는다.
+  const K = 1.2; // 진열대 높이와 맞는 키(약 1.6m)
+  const coat = new THREE.LatheGeometry([[0, -0.3], [0.1, -0.3], [0.122, -0.2], [0.132, -0.02], [0.136, 0.13], [0.118, 0.225], [0.066, 0.285], [0.042, 0.305], [0, 0.305]].map(([r, y]) => new THREE.Vector2(r, y)), 18);
+  coat.scale(K, K, K * 0.7);
+  const scaled = (g) => g.scale(K, K, K);
+  const body = part(coat, material("#FFFFFF"));
+  const head = part(scaled(new THREE.SphereGeometry(0.092, 16, 12)), material("#FFFFFF"));
+  const arms = part(scaled(new THREE.CapsuleGeometry(0.034, 0.34, 3, 8)), material("#FFFFFF"), max * 2);
+  const legs = part(scaled(new THREE.CapsuleGeometry(0.048, 0.4, 3, 8)), material("#FFFFFF"), max * 2);
   const mark = part(new THREE.OctahedronGeometry(0.09), new THREE.MeshStandardMaterial({ color: "#E8A447", emissive: "#E8A447", emissiveIntensity: 0.6 }));
-  const meshes = [body, head, arms, hands, legs, shoes, mark];
+  const meshes = [body, head, arms, legs, mark];
   const colors = Object.fromEntries(Object.entries(PERSONAS).map(([k, p]) => [k, new THREE.Color(p.color)]));
+  const pale = Object.fromEntries(Object.entries(colors).map(([k, c]) => [k, c.clone().lerp(new THREE.Color("#F6EFE4"), 0.66)]));
+  const deep = Object.fromEntries(Object.entries(colors).map(([k, c]) => [k, c.clone().lerp(new THREE.Color("#2B2E35"), 0.62)]));
   const dummy = new THREE.Object3D();
   const off = model.toWorld(0, 0, 0);
   const headings = new Float32Array(result.agents.length);
@@ -132,7 +137,7 @@ export function createVisitors(model, result) {
         const swing = Math.sin(phase) * 0.52 * stride;
         const bob = Math.abs(Math.sin(phase)) * 0.025 * stride;
         const place = (mesh, index, lx, height, lz = 0, tilt = 0) => {
-          dummy.position.set(x + lx * cos + lz * sin, height, z - lx * sin + lz * cos);
+          dummy.position.set(x + (lx * cos + lz * sin) * K, height * K, z + (-lx * sin + lz * cos) * K);
           dummy.rotation.set(0, heading, 0);
           dummy.rotateX(tilt);
           dummy.updateMatrix();
@@ -140,22 +145,22 @@ export function createVisitors(model, result) {
         };
         place(body, n, 0, 0.84 + bob);
         body.setColorAt(n, colors[a.persona]);
-        place(head, n, 0, 1.23 + bob);
+        place(head, n, 0, 1.245 + bob);
+        head.setColorAt(n, pale[a.persona]);
         for (let side = 0; side < 2; side++) {
           const sign = side === 0 ? -1 : 1, index = n * 2 + side;
-          const legAngle = swing * sign, armAngle = -legAngle * 0.8;
+          const legAngle = swing * sign, armAngle = -legAngle * 0.55;
           // 어깨와 골반을 중심으로 회전시켜 팔다리 연결을 유지한다.
-          place(legs, index, sign * 0.085, 0.51 + bob - Math.cos(legAngle) * 0.22, -Math.sin(legAngle) * 0.22, legAngle);
-          place(shoes, index, sign * 0.085, 0.51 + bob - Math.cos(legAngle) * 0.44, -Math.sin(legAngle) * 0.44 + 0.035, legAngle * 0.35);
-          place(arms, index, sign * 0.195, 1.01 + bob - Math.cos(armAngle) * 0.19, -Math.sin(armAngle) * 0.19, armAngle);
+          place(legs, index, sign * 0.062, 0.56 + bob - Math.cos(legAngle) * 0.26, -Math.sin(legAngle) * 0.26, legAngle);
+          legs.setColorAt(index, deep[a.persona]);
+          place(arms, index, sign * 0.152, 1.05 + bob - Math.cos(armAngle) * 0.2, -Math.sin(armAngle) * 0.2, armAngle);
           arms.setColorAt(index, colors[a.persona]);
-          place(hands, index, sign * 0.195, 1.01 + bob - Math.cos(armAngle) * 0.40, -Math.sin(armAngle) * 0.40);
         }
-        if (a.states[i] === 1) place(mark, q++, 0, 1.57 + bob);
+        if (a.states[i] === 1) place(mark, q++, 0, 1.5 + bob);
         n++;
       });
       for (const mesh of meshes) {
-        mesh.count = mesh === mark ? q : [arms, hands, legs, shoes].includes(mesh) ? n * 2 : n;
+        mesh.count = mesh === mark ? q : mesh === arms || mesh === legs ? n * 2 : n;
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }

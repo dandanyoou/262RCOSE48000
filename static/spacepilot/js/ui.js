@@ -55,6 +55,8 @@ const ICONS = {
   map: '<path d="m4 6.5 5-2 6 2 5-2v13l-5 2-6-2-5 2z"/><path d="M9 4.5v13M15 6.5v13"/>',
   sun: '<circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M6 18l1.4-1.4M16.6 7.4 18 6"/>',
   moon: '<path d="M18.5 14.5A7 7 0 0 1 9.5 5.5a7 7 0 1 0 9 9z"/>',
+  sunrise: '<path d="M4 18.5h16M7.2 15.5a4.8 4.8 0 0 1 9.6 0M12 4v4.5M9.6 6.2 12 4l2.4 2.2M4.6 11.2l1.5 1.2M19.4 11.2l-1.5 1.2"/>',
+  sunset: '<path d="M4 18.5h16M7.2 15.5a4.8 4.8 0 0 1 9.6 0M12 8.5V4M9.6 6.3 12 8.5l2.4-2.2M4.6 11.2l1.5 1.2M19.4 11.2l-1.5 1.2"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m15.5 15.5 4 4"/>',
   calendar: '<rect x="4.5" y="5.5" width="15" height="14" rx="2"/><path d="M4.5 10h15M9 3.5v4M15 3.5v4"/>',
   bookmark: '<path d="M7 4.5h10v15l-5-3.5-5 3.5z"/>',
@@ -75,6 +77,9 @@ const ICONS = {
   experience: '<rect x="4" y="11" width="16" height="3" rx="1"/><path d="M6.5 14v5M17.5 14v5"/><path d="M12 4.5v3"/><path d="M9.5 7.5h5l-1 3h-3z"/>',
   photo: '<rect x="3.5" y="7" width="17" height="12" rx="2"/><path d="M8.5 7l1.4-2.5h4.2L15.5 7"/><circle cx="12" cy="13" r="3.3"/>',
   fixture: '<rect x="7" y="4" width="10" height="16" rx="1"/><path d="M7 9h10M7 15h10"/>',
+  rack: '<path d="M4 6.5h16"/><path d="M6 6.5V20M18 6.5V20M4.5 20h3M16.5 20h3"/><path d="M9 6.5v2l-1.5 4h3L9 8.5M14.5 6.5v2l-1.5 4h3l-1.5-4"/>',
+  table: '<path d="M3.5 10h17v2.5h-17z"/><path d="M5.5 12.5V19M18.5 12.5V19"/><path d="M8 10V8h3v2M13.5 10V7.5h2.5V10"/>',
+  shelf: '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 9.5h16M4 15h16"/><path d="M7 9.5V7M10 9.5V6.5M14 15v-3M17 15v-2"/>',
   grid: '<path d="M4 9h16M4 15h16M9 4v16M15 4v16"/><rect x="4" y="4" width="16" height="16" rx="1.5"/>',
   eye: '<path d="M3 12s3.3-6 9-6 9 6 9 6-3.3 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.6"/>',
   compare: '<rect x="3.5" y="5" width="7.5" height="14" rx="1.5"/><rect x="13" y="5" width="7.5" height="14" rx="1.5"/>',
@@ -123,6 +128,24 @@ export function toast(message, { tone = "default", action, duration = 3200 } = {
   const dismiss = () => { t.classList.remove("in"); setTimeout(() => t.remove(), reducedMotion() ? 0 : 220); };
   setTimeout(dismiss, duration);
   return dismiss;
+}
+
+// 글을 클립보드에 넣고 토스트로 알린다. (보안 컨텍스트가 아니면 execCommand로 대신한다)
+export async function copyText(text, okMessage = "복사했어요") {
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); ok = true; }
+  } catch { /* 권한 없음 → 아래 방법으로 */ }
+  if (!ok) {
+    const ta = h("textarea", { readonly: "", "aria-hidden": "true", style: { position: "fixed", top: "0", left: "0", opacity: "0" } });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+  }
+  toast(ok ? okMessage : "복사하지 못했어요. 브라우저에서 복사를 허용해 주세요", { tone: ok ? "success" : "danger" });
+  return ok;
 }
 
 // ── 모달 / 사이드 패널 ──

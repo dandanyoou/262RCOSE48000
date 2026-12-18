@@ -1,0 +1,17 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>store preview</title>
+<link rel="stylesheet" href="css/app.css"><link rel="stylesheet" href="css/buyer.css">
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<style>html,body{margin:0;height:100%;background:#f3ece4}#s{position:fixed;inset:0}.sp-label,.mini-label{display:none!important}</style></head>
+<body><div id="s"></div>
+<script type="module">
+import { THREE, createStage, buildStore, addStudioLights, storeView } from "./js/miniature.js";
+const q=new URLSearchParams(location.search); const slot=q.get('slot')||'B'; const mode=q.get('view')||'iso';
+const d=(await (await fetch('/api/layouts')).json()).layouts[slot].design;
+const v=storeView(d.width,d.height,{aspect:1.78});
+const stage=createStage(document.getElementById('s'),{position:v.position.map(c=>c*0.72),target:v.target,minDistance:0.1,maxDistance:200,minPolar:0.05,maxPolar:1.6,shadows:true});
+addStudioLights(stage.scene,Math.max(d.width,d.height)*1.1);
+stage.renderer.toneMapping=THREE.LinearToneMapping;
+const m=buildStore(d); stage.scene.add(m.root);
+if(mode==='eye'){stage.camera.position.set(0.5,1.6,d.height/2-0.8);stage.controls.target.set(0,1.0,-1.5);stage.controls.update();}
+stage.start();
+</script></body></html>
